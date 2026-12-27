@@ -1,6 +1,6 @@
 mod common;
 
-use common::{failure, success, Sandbox};
+use common::{failure, success, success_with_input, Sandbox};
 use std::fs;
 
 #[test]
@@ -10,6 +10,7 @@ fn help_and_invalid_commands_do_not_modify_the_work_tree() {
         let help = String::from_utf8(success(s.cogit().arg(arg))).unwrap();
         assert!(help.contains("init") && help.contains("hash-object"));
         assert!(help.contains("cat-file"));
+        assert!(help.contains("alias: hash") && help.contains("alias: cat"));
         assert!(help.contains("Only listed commands are currently implemented"));
     }
     for args in [
@@ -146,6 +147,7 @@ fn hash_object_reads_binary_without_initialization_and_writes_only_with_write_fl
     fs::write(s.work.join("file"), content).unwrap();
     let expected = success(s.git_raw().args(["hash-object", "--no-filters", "file"]));
     assert_eq!(success(s.cogit().args(["hash-object", "file"])), expected);
+    assert_eq!(success(s.cogit().args(["hash", "file"])), expected);
     assert!(!s.work.join(".cogit").exists());
 
     failure(s.cogit().args(["hash-object", "-w", "file"]));
@@ -160,10 +162,7 @@ fn hash_object_reads_binary_without_initialization_and_writes_only_with_write_fl
         .join(&hex[2..]);
     assert_eq!(success(s.cogit().args(["hash-object", "file"])), expected);
     assert!(!object.exists(), "hash-object stored data without -w");
-    assert_eq!(
-        success(s.cogit().args(["hash-object", "-w", "file"])),
-        expected
-    );
+    assert_eq!(success(s.cogit().args(["hash", "-w", "file"])), expected);
     assert_eq!(
         success(s.git().args(["cat-file", "blob", oid.trim()])),
         content
@@ -187,9 +186,24 @@ fn cat_file_reports_type_and_size_and_prints_blob_bytes_exactly() {
         .to_owned();
 
     assert_eq!(success(s.cogit().args(["cat-file", "-t", &oid])), b"blob\n");
+    assert_eq!(success(s.cogit().args(["cat", "-t", &oid])), b"blob\n");
     assert_eq!(success(s.cogit().args(["cat-file", "-s", &oid])), b"3\n");
+    assert_eq!(success(s.cogit().args(["cat", "-s", &oid])), b"3\n");
     assert_eq!(success(s.cogit().args(["cat-file", "-p", &oid])), content);
+    assert_eq!(success(s.cogit().args(["cat", "-p", &oid])), content);
     failure(s.cogit().args(["cat-file", "-t", &"0".repeat(40)]));
+
+    let native_content = b"created by native Git\0\xff";
+    let mut native_write = s.git();
+    native_write.args(["hash-object", "-w", "--no-filters", "--stdin"]);
+    let native_oid = String::from_utf8(success_with_input(&mut native_write, native_content))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(
+        success(s.cogit().args(["cat-file", "-p", &native_oid])),
+        native_content
+    );
 }
 
 #[cfg(target_os = "linux")]

@@ -17,6 +17,7 @@ enum Command {
     /// Initialize or repair .cogit in the current directory.
     Init,
     /// Print the Git blob ID of a file, optionally storing it.
+    #[command(visible_alias = "hash")]
     HashObject {
         /// Store the object in the discovered .cogit repository.
         #[arg(short = 'w')]
@@ -24,6 +25,7 @@ enum Command {
         file: PathBuf,
     },
     /// Inspect a stored Git object.
+    #[command(visible_alias = "cat")]
     CatFile(CatFileArgs),
 }
 

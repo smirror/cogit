@@ -27,8 +27,8 @@ cargo build --locked
 
 - `init` は現在のディレクトリに `.cogit` を作ります。`HEAD` は `refs/heads/main` を指しますが、最初のコミットまではブランチの実体はありません。`config` にリポジトリ設定、`info/exclude` にローカルの除外パターンを置きます。再実行では不足した項目だけを作り、既存のファイルは上書きしません。
 - `Repository::discover` は指定したディレクトリから親へ `.cogit` を探します。見つからない場合や内側のリポジトリが不完全な場合はエラーです。`.git` は管理先に使いません。
-- `hash-object <file>` はバイナリをそのまま読み、`blob <バイト数>\0`（`\0` は NUL 1 バイト）と内容から SHA-1 ObjectId を計算します。既定では初期化不要で、object を保存しません。`hash-object -w <file>` は `.cogit` のある repository を探索して zlib 圧縮した loose object を保存します。同じ ID の破損 object を上書きしません。in-memory object store の上限は 128 MiB で、それを超える Blob は保存・読出し時に拒否します。
-- `cat-file -t <oid>` は object type、`-s` は非圧縮サイズ、`-p` は Blob の内容を表示します。`-p` はバイト列をそのまま出力し、改行や UTF-8 変換を加えません。現在は Blob 以外の表示には対応していません。
+- `hash-object <file>`（短い別名: `hash`）は同じ処理でバイナリをそのまま読み、`blob <バイト数>\0`（`\0` は NUL 1 バイト）と内容から SHA-1 ObjectId を計算します。既定では初期化不要で、object を保存しません。`hash-object -w <file>` は `.cogit` のある repository を探索して zlib 圧縮した loose object を保存します。同じ ID の破損 object を上書きしません。in-memory object store の上限は 128 MiB で、それを超える Blob は保存・読出し時に拒否します。
+- `cat-file`（短い別名: `cat`）の `-t <oid>` は object type、`-s` は非圧縮サイズ、`-p` は Blob の内容を表示します。`-p` はバイト列をそのまま出力し、改行や UTF-8 変換を加えません。現在は Blob 以外の表示には対応していません。
 - `help`、`-h`、`--help` で使い方を表示します。helpには現時点で実装済みのコマンドだけを表示し、今後の予定はロードマップ #30 に記載します。引数不足、未実装・未知のコマンド、入出力の失敗は標準エラーに出力し、非 0 で終了します。
 
 ## 互換性の範囲
