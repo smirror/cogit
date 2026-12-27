@@ -9,6 +9,7 @@ fn help_and_invalid_commands_do_not_modify_the_work_tree() {
     for arg in ["help", "--help", "-h"] {
         let help = String::from_utf8(success(s.cogit().arg(arg))).unwrap();
         assert!(help.contains("init") && help.contains("hash-object"));
+        assert!(help.contains("cat-file"));
         assert!(help.contains("Only listed commands are currently implemented"));
     }
     for args in [
@@ -19,6 +20,15 @@ fn help_and_invalid_commands_do_not_modify_the_work_tree() {
         &["init", "unexpected"],
         &["hash-object"],
         &["hash-object", "missing"],
+        &["cat-file"],
+        &["cat-file", "-p"],
+        &[
+            "cat-file",
+            "-t",
+            "-s",
+            "0000000000000000000000000000000000000000",
+        ],
+        &["cat-file", "-p", "not-an-object-id"],
         &["hash-object", "-w", "file"],
     ] {
         failure(s.cogit().args(args));
@@ -130,17 +140,56 @@ fn init_cannot_redirect_writes_into_git() {
 }
 
 #[test]
-fn hash_object_reads_text_without_initialization_and_reports_invalid_inputs() {
+fn hash_object_reads_binary_without_initialization_and_writes_only_with_write_flag() {
     let s = Sandbox::new();
-    fs::write(s.work.join("file"), "hello\n").unwrap();
-    assert_eq!(
-        success(s.cogit().args(["hash-object", "file"])),
-        b"ce013625030ba8dba906f756967f9e9ca394464a\n"
-    );
-    fs::write(s.work.join("invalid"), [0xff]).unwrap();
-    failure(s.cogit().args(["hash-object", "invalid"]));
-    failure(s.cogit().args(["hash-object", "."]));
+    let content = [0, 0xff, b'a', 0, 0x80, b'\n'];
+    fs::write(s.work.join("file"), content).unwrap();
+    let expected = success(s.git_raw().args(["hash-object", "--no-filters", "file"]));
+    assert_eq!(success(s.cogit().args(["hash-object", "file"])), expected);
     assert!(!s.work.join(".cogit").exists());
+
+    failure(s.cogit().args(["hash-object", "-w", "file"]));
+    assert!(!s.work.join(".cogit").exists());
+    success(s.cogit().arg("init"));
+    let oid = String::from_utf8(expected.clone()).unwrap();
+    let hex = oid.trim();
+    let object = s
+        .work
+        .join(".cogit/objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    assert_eq!(success(s.cogit().args(["hash-object", "file"])), expected);
+    assert!(!object.exists(), "hash-object stored data without -w");
+    assert_eq!(
+        success(s.cogit().args(["hash-object", "-w", "file"])),
+        expected
+    );
+    assert_eq!(
+        success(s.git().args(["cat-file", "blob", oid.trim()])),
+        content
+    );
+    assert!(object.is_file());
+}
+
+#[test]
+fn cat_file_reports_type_and_size_and_prints_blob_bytes_exactly() {
+    let s = Sandbox::new();
+    failure(
+        s.cogit()
+            .args(["cat-file", "-t", "0000000000000000000000000000000000000000"]),
+    );
+    success(s.cogit().arg("init"));
+    let content = [0, 0xff, b'x'];
+    fs::write(s.work.join("binary"), content).unwrap();
+    let oid = String::from_utf8(success(s.cogit().args(["hash-object", "-w", "binary"])))
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    assert_eq!(success(s.cogit().args(["cat-file", "-t", &oid])), b"blob\n");
+    assert_eq!(success(s.cogit().args(["cat-file", "-s", &oid])), b"3\n");
+    assert_eq!(success(s.cogit().args(["cat-file", "-p", &oid])), content);
+    failure(s.cogit().args(["cat-file", "-t", &"0".repeat(40)]));
 }
 
 #[cfg(target_os = "linux")]

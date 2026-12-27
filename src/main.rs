@@ -1,6 +1,7 @@
 mod cmd;
 
-use clap::Parser;
+use clap::{Args, Parser};
+use cogit::object::id::ObjectId;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,23 +16,70 @@ use std::process::ExitCode;
 enum Command {
     /// Initialize or repair .cogit in the current directory.
     Init,
-    /// Print the Git blob ID of a UTF-8 file without storing it.
-    HashObject { file: PathBuf },
+    /// Print the Git blob ID of a file, optionally storing it.
+    HashObject {
+        /// Store the object in the discovered .cogit repository.
+        #[arg(short = 'w')]
+        write: bool,
+        file: PathBuf,
+    },
+    /// Inspect a stored Git object.
+    CatFile(CatFileArgs),
 }
 
-fn run(command: Command) -> io::Result<()> {
-    let output = match command {
-        Command::Init => cmd::init::init()?,
-        Command::HashObject { file } => cmd::hash_object::hash_object(&file)?,
-    };
-    writeln!(io::stdout().lock(), "{output}")
+#[derive(Args)]
+struct CatFileArgs {
+    #[command(flatten)]
+    mode: CatFileModeArgs,
+    /// Full 40-character SHA-1 object ID.
+    object_id: ObjectId,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct CatFileModeArgs {
+    /// Show the object type.
+    #[arg(short = 't')]
+    object_type: bool,
+    /// Show the uncompressed object size in bytes.
+    #[arg(short = 's')]
+    size: bool,
+    /// Write the blob contents without text conversion or a trailing newline.
+    #[arg(short = 'p')]
+    pretty: bool,
+}
+
+fn run(command: Command) -> io::Result<Vec<u8>> {
+    match command {
+        Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
+        Command::HashObject { write, file } => {
+            Ok(format!("{}\n", cmd::hash_object::hash_object(&file, write)?).into_bytes())
+        }
+        Command::CatFile(args) => {
+            let mode = if args.mode.object_type {
+                cmd::cat_file::CatFileMode::Type
+            } else if args.mode.size {
+                cmd::cat_file::CatFileMode::Size
+            } else {
+                cmd::cat_file::CatFileMode::Pretty
+            };
+            cmd::cat_file::cat_file(&args.object_id, mode)
+        }
+    }
 }
 
 fn main() -> ExitCode {
-    match run(Command::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let output = match run(Command::parse()) {
+        Ok(output) => output,
         Err(error) => {
             eprintln!("cogit: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match io::stdout().lock().write_all(&output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("cogit: could not write output: {error}");
             ExitCode::FAILURE
         }
     }

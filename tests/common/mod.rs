@@ -41,6 +41,11 @@ impl Sandbox {
         self.command(env!("CARGO_BIN_EXE_cogit"))
     }
 
+    #[allow(dead_code)] // CLI hash tests exercise the no-repository invocation.
+    pub fn git_raw(&self) -> Command {
+        self.command("git")
+    }
+
     pub fn git(&self) -> Command {
         let mut cmd = self.command("git");
         cmd.arg("--git-dir")
