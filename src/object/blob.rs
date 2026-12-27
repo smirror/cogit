@@ -1,48 +1,40 @@
+use crate::object::id::ObjectId;
 use sha1::{Digest, Sha1};
-use std::fmt;
 
-#[derive(Debug, Clone)]
+/// A Git blob stores uninterpreted bytes; its size is always measured in bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Blob {
-    pub size: usize,
-    pub content: String,
-}
-
-impl fmt::Display for Blob {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", self.content)
-    }
+    content: Vec<u8>,
 }
 
 impl Blob {
-    // 構造体を作成する関数new
-    pub fn new(content: String) -> Self {
-        Self {
-            size: content.len(),
-            content,
-        }
+    pub fn new(content: Vec<u8>) -> Self {
+        Self { content }
     }
 
-    // 変換するための関数
-    pub fn from(bytes: &[u8]) -> Option<Self> {
-        let content = String::from_utf8(bytes.to_vec());
-
-        match content {
-            Ok(content) => Some(Self {
-                size: content.len(),
-                content,
-            }),
-            _ => None,
-        }
+    pub fn content(&self) -> &[u8] {
+        &self.content
     }
 
-    // 書き込むためフォーマットにするメソッド
+    pub fn size(&self) -> usize {
+        self.content.len()
+    }
+
+    /// Return the uncompressed Git object representation used to calculate its ID.
     pub fn as_bytes(&self) -> Vec<u8> {
-        let store = format!("blob {}\0{}", self.size, self.content);
-        Vec::from(store.as_bytes())
+        let size = self.content.len().to_string();
+        let mut bytes = Vec::with_capacity(5 + size.len() + self.content.len());
+        bytes.extend_from_slice(b"blob ");
+        bytes.extend_from_slice(size.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&self.content);
+        bytes
     }
 
-    // hash値を計算するメソッド
-    pub fn calc_hash(&self) -> Vec<u8> {
-        Vec::from(Sha1::digest(self.as_bytes()).as_slice())
+    pub fn object_id(&self) -> ObjectId {
+        let digest = Sha1::digest(self.as_bytes());
+        let mut bytes = [0; crate::object::id::OBJECT_ID_LEN];
+        bytes.copy_from_slice(&digest);
+        ObjectId::from_bytes(bytes)
     }
 }

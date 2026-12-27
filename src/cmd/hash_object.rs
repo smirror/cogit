@@ -13,5 +13,5 @@ pub fn hash_object(path: &Path) -> io::Result<String> {
         ));
     }
     let content = fs::read_to_string(path).map_err(with_path)?;
-    Ok(hex::encode(Blob::new(content).calc_hash()))
+    Ok(hex::encode(Blob::new(content.into_bytes()).object_id()))
 }

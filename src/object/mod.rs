@@ -1,3 +1,7 @@
 pub mod blob;
+pub mod id;
+pub mod store;
 
-// object.rs and commit.rs are uncompiled drafts, to be replaced in E1 and E2.
+pub use id::ObjectId;
+
+// commit.rs is an uncompiled draft to be replaced in E2.

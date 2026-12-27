@@ -1,7 +1,8 @@
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 /// All commands run in a fresh work tree, with no inherited Git configuration.
@@ -52,6 +53,20 @@ impl Sandbox {
 
 pub fn success(cmd: &mut Command) -> Vec<u8> {
     let output = cmd.output().unwrap();
+    assert!(output.status.success(), "{cmd:?}: {output:?}");
+    output.stdout
+}
+
+#[allow(dead_code)] // Only binary-object integration tests send bytes to stdin.
+pub fn success_with_input(cmd: &mut Command, input: &[u8]) -> Vec<u8> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{cmd:?}: {output:?}");
     output.stdout
 }
