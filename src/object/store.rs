@@ -1,10 +1,10 @@
 use crate::object::blob::Blob;
 use crate::object::id::ObjectId;
-use flate2::read::ZlibDecoder;
+use flate2::bufread::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -79,12 +79,19 @@ impl ObjectStore {
             )));
         }
 
-        let decoder = ZlibDecoder::new(File::open(&path)?);
+        let file = File::open(&path)?;
+        let compressed_size = file.metadata()?.len();
+        let decoder = ZlibDecoder::new(BufReader::new(file));
         let max_uncompressed = MAX_BLOB_SIZE + MAX_HEADER_SIZE as u64;
         let mut raw = Vec::new();
-        decoder.take(max_uncompressed + 1).read_to_end(&mut raw)?;
+        let mut limited = decoder.take(max_uncompressed + 1);
+        limited.read_to_end(&mut raw)?;
+        let decoder = limited.into_inner();
         if raw.len() as u64 > max_uncompressed {
             return Err(invalid_object("object exceeds the supported size limit"));
+        }
+        if decoder.total_in() != compressed_size {
+            return Err(invalid_object("object has trailing compressed data"));
         }
 
         let separator = raw

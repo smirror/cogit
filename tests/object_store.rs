@@ -17,11 +17,17 @@ fn object_path(root: &std::path::Path, id: &ObjectId) -> std::path::PathBuf {
 }
 
 fn write_encoded(root: &std::path::Path, id: &ObjectId, raw: &[u8]) {
+    write_encoded_with_suffix(root, id, raw, b"");
+}
+
+fn write_encoded_with_suffix(root: &std::path::Path, id: &ObjectId, raw: &[u8], suffix: &[u8]) {
     let path = object_path(root, id);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut encoder = ZlibEncoder::new(fs::File::create(path).unwrap(), Compression::default());
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(raw).unwrap();
-    encoder.finish().unwrap();
+    let mut compressed = encoder.finish().unwrap();
+    compressed.extend_from_slice(suffix);
+    fs::write(path, compressed).unwrap();
 }
 
 #[test]
@@ -161,6 +167,25 @@ fn noncanonical_size_header_is_rejected_even_with_the_normalized_object_id() {
 
     assert_eq!(
         store.read_blob(&canonical_id).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn trailing_bytes_after_a_complete_zlib_stream_are_rejected() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("objects");
+    let store = ObjectStore::new(&root);
+    let blob = Blob::new(b"valid payload".to_vec());
+    write_encoded_with_suffix(
+        &root,
+        &blob.object_id(),
+        &blob.as_bytes(),
+        b"trailing garbage",
+    );
+
+    assert_eq!(
+        store.read_blob(&blob.object_id()).unwrap_err().kind(),
         ErrorKind::InvalidData
     );
 }
