@@ -1,50 +1,38 @@
-pub mod cmd;
-pub mod object;
+mod cmd;
 
-extern crate exitcode;
+use clap::Parser;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-use std::env;
-use std::ops::Index;
-use std::process::exit;
+/// Learn Git's storage format using a separate .cogit directory.
+#[derive(Parser)]
+#[command(
+    name = "cogit",
+    version,
+    after_help = "Only listed commands are currently implemented. See README.md for planned features."
+)]
+enum Command {
+    /// Initialize or repair .cogit in the current directory.
+    Init,
+    /// Print the Git blob ID of a UTF-8 file without storing it.
+    HashObject { file: PathBuf },
+}
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() == 1 {
-        // TODO: add help messages
-        println!("plz subcommand.");
-        exit(exitcode::OK)
-    }
+fn run(command: Command) -> io::Result<()> {
+    let output = match command {
+        Command::Init => cmd::init::init()?,
+        Command::HashObject { file } => cmd::hash_object::hash_object(&file)?,
+    };
+    writeln!(io::stdout().lock(), "{output}")
+}
 
-    match args.index(1).as_str() {
-        "add" => {
-            println!("add")
-        }
-        "cat-file" => {
-            println!("cat-file")
-        }
-        "commit" => {
-            println!("init")
-        }
-        "diff" => {
-            println!("diff")
-        }
-        "init" => {
-            println!("{}", cmd::init::init())
-        }
-        "status" => {
-            println!("status")
-        }
-        "log" => {
-            println!("log")
-        }
-        "hash-object" => {
-            println!(
-                "{}",
-                cmd::hash_object::hash_object(args.get(2).unwrap().clone())
-            )
-        }
-        _ => {
-            println!("sorry. not {} subcommand.", args.index(1));
+fn main() -> ExitCode {
+    match run(Command::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("cogit: {error}");
+            ExitCode::FAILURE
         }
     }
 }

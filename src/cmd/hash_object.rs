@@ -1,19 +1,17 @@
-use hex;
-use std::fs::File;
+use cogit::object::blob::Blob;
+use std::fs;
 use std::io;
-use std::io::Read;
+use std::path::Path;
 
-use crate::object::blob::Blob;
-
-// ファイルの内容をblobオブジェクトのハッシュ値を計算
-pub fn hash_object(path: String) -> String {
-    let file = File::open(path);
-    let mut buf = Vec::new();
-    let _ = file.unwrap().read_to_end(&mut buf);
-
-    let blob = Blob::from(&buf).ok_or(io::Error::from(io::ErrorKind::InvalidInput));
-    match blob {
-        Ok(blob) => hex::encode(blob.calc_hash()),
-        Err(blob) => blob.to_string(),
+pub fn hash_object(path: &Path) -> io::Result<String> {
+    let with_path =
+        |err: io::Error| io::Error::new(err.kind(), format!("{}: {err}", path.display()));
+    if !fs::symlink_metadata(path).map_err(with_path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a regular file: {}", path.display()),
+        ));
     }
+    let content = fs::read_to_string(path).map_err(with_path)?;
+    Ok(hex::encode(Blob::new(content).calc_hash()))
 }
