@@ -76,6 +76,7 @@ pub fn success_with_input(cmd: &mut Command, input: &[u8]) -> Vec<u8> {
     output.stdout
 }
 
+#[allow(dead_code)] // Failure assertions are used by the CLI integration suite.
 pub fn failure(cmd: &mut Command) {
     let output = cmd.output().unwrap();
     assert!(!output.status.success(), "{cmd:?}: {output:?}");

@@ -37,7 +37,8 @@ impl ObjectStore {
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "object path has no parent"))?;
-        fs::create_dir_all(parent)?;
+        ensure_directory(&self.root)?;
+        ensure_directory(parent)?;
 
         if path_exists(&path)? {
             self.check_existing_blob(&path, &object_id, blob)?;
@@ -65,6 +66,11 @@ impl ObjectStore {
     /// Read, decompress, and verify a blob from its fanout path.
     pub fn read_blob(&self, object_id: &ObjectId) -> io::Result<Blob> {
         let path = self.path_for(object_id);
+        require_directory(&self.root)?;
+        require_directory(
+            path.parent()
+                .ok_or_else(|| invalid_object("object path has no parent"))?,
+        )?;
         let metadata = fs::symlink_metadata(&path)?;
         if !metadata.file_type().is_file() {
             return Err(invalid_object(format!(
@@ -96,6 +102,11 @@ impl ObjectStore {
             .ok_or_else(|| invalid_object("object is not a blob or has an invalid header"))?;
         if size_bytes.is_empty() || !size_bytes.iter().all(u8::is_ascii_digit) {
             return Err(invalid_object("blob header has an invalid byte length"));
+        }
+        if size_bytes.len() > 1 && size_bytes[0] == b'0' {
+            return Err(invalid_object(
+                "blob header has a non-canonical byte length",
+            ));
         }
         let declared_size = std::str::from_utf8(size_bytes)
             .map_err(|_| invalid_object("blob byte length is not ASCII"))?
@@ -141,6 +152,33 @@ impl ObjectStore {
         }
         Ok(())
     }
+}
+
+fn ensure_directory(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(invalid_object(format!(
+            "object directory is not a real directory: {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == ErrorKind::NotFound => match fs::create_dir(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => require_directory(path),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+fn require_directory(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_dir() {
+        return Err(invalid_object(format!(
+            "object directory is not a real directory: {}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn path_exists(path: &Path) -> io::Result<bool> {

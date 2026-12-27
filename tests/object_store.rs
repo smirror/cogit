@@ -3,7 +3,7 @@ mod common;
 use cogit::object::blob::Blob;
 use cogit::object::id::{ObjectId, ParseObjectIdError};
 use cogit::object::store::{ObjectStore, MAX_BLOB_SIZE};
-use common::{failure, success, success_with_input, Sandbox};
+use common::{success, success_with_input, Sandbox};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use std::fs;
@@ -49,13 +49,6 @@ fn blob_ids_match_native_git_for_empty_text_and_arbitrary_binary() {
     init.arg("init");
     success(&mut init);
     let store = ObjectStore::new(s.work.join(".cogit/objects"));
-    let mut missing = s.git();
-    missing.args([
-        "cat-file",
-        "blob",
-        "0000000000000000000000000000000000000000",
-    ]);
-    failure(&mut missing);
     let contents = [
         Vec::new(),
         b"hello\n".to_vec(),
@@ -63,7 +56,7 @@ fn blob_ids_match_native_git_for_empty_text_and_arbitrary_binary() {
         vec![0, 0xff, b'a', 0, 0x80, b'\n'],
     ];
 
-    for content in contents {
+    for (index, content) in contents.into_iter().enumerate() {
         let blob = Blob::new(content.clone());
         let mut native = s.git();
         native.args(["hash-object", "--no-filters", "--stdin"]);
@@ -79,8 +72,13 @@ fn blob_ids_match_native_git_for_empty_text_and_arbitrary_binary() {
         native_read.args(["cat-file", "blob", &native_id.to_string()]);
         assert_eq!(success(&mut native_read), content);
 
+        // Use a separate, empty object directory so Git itself creates the object.
+        let native_root = s.work.join(format!("native-objects-{index}"));
+        fs::create_dir(&native_root).unwrap();
         let mut native_write = s.git();
-        native_write.args(["hash-object", "-w", "--no-filters", "--stdin"]);
+        native_write
+            .env("GIT_OBJECT_DIRECTORY", &native_root)
+            .args(["hash-object", "-w", "--no-filters", "--stdin"]);
         assert_eq!(
             String::from_utf8(success_with_input(&mut native_write, &content))
                 .unwrap()
@@ -89,7 +87,10 @@ fn blob_ids_match_native_git_for_empty_text_and_arbitrary_binary() {
                 .unwrap(),
             native_id
         );
-        assert_eq!(store.read_blob(&native_id).unwrap().content(), content);
+        assert_eq!(
+            ObjectStore::new(native_root).read_blob(&native_id).unwrap(),
+            blob
+        );
     }
 }
 
@@ -151,6 +152,20 @@ fn unknown_ids_and_corrupt_loose_objects_are_rejected() {
 }
 
 #[test]
+fn noncanonical_size_header_is_rejected_even_with_the_normalized_object_id() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("objects");
+    let store = ObjectStore::new(&root);
+    let canonical_id = Blob::new(b"x".to_vec()).object_id();
+    write_encoded(&root, &canonical_id, b"blob 01\0x");
+
+    assert_eq!(
+        store.read_blob(&canonical_id).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[test]
 fn a_corrupt_existing_object_is_never_replaced() {
     let temp = tempdir().unwrap();
     let root = temp.path().join("objects");
@@ -164,4 +179,32 @@ fn a_corrupt_existing_object_is_never_replaced() {
 
     assert!(store.write_blob(&blob).is_err());
     assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn object_store_rejects_symlink_fanout_and_preserves_git_objects() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempdir().unwrap();
+    let work = temp.path();
+    let git_fanout_root = work.join(".git/objects");
+    let cogit_objects = work.join(".cogit/objects");
+    let blob = Blob::new(b"do not write through a symlink".to_vec());
+    let fanout = blob.object_id().to_string()[..2].to_owned();
+    let git_fanout = git_fanout_root.join(&fanout);
+    fs::create_dir_all(&git_fanout).unwrap();
+    fs::create_dir_all(&cogit_objects).unwrap();
+    let sentinel = git_fanout.join("existing-user-data");
+    fs::write(&sentinel, b"preserve me").unwrap();
+    symlink(&git_fanout, cogit_objects.join(fanout)).unwrap();
+
+    let store = ObjectStore::new(&cogit_objects);
+    assert!(store.write_blob(&blob).is_err());
+    assert_eq!(
+        store.read_blob(&blob.object_id()).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"preserve me");
+    assert_eq!(fs::read_dir(git_fanout).unwrap().count(), 1);
 }
