@@ -2,6 +2,8 @@
 
 [Feature guides](README.md) · Step 3 · [Previous: Objects](objects.md) · [Next: Status and diff](status-diff.md)
 
+For everyday use, [track a file once](tracking.md) and save the current contents. This exercise instead uses the legacy `pick` command to explore Git’s index explicitly.
+
 The previous exercise stored a blob and a tree, but neither operation added `note` to the index. Stage it now and compare the resulting tree with the one you built by hand.
 
 ```sh
@@ -40,6 +42,6 @@ Nested ignore files, negation, escaping, general glob patterns, and global Git e
 
 The v2 index has a `DIRC` signature, version and entry count, sorted entries, extensions, and a SHA-1 checksum. Integers are big-endian. Each entry includes a NUL-terminated path and padding to an eight-byte boundary. CoGit writes zeroes for cached stat fields and reads file contents when comparing. Compare `ls-files --stage` rather than expecting identical index bytes after Git refreshes its cache.
 
-Only stage 0 is supported. CoGit rejects special flags, required extensions, duplicates, unsorted entries, and paths that would be both a file and a parent directory. It skips optional extensions with uppercase signatures and drops them on rewrite. Updates use an exclusive `index.lock`, validate the old state, sync the new file, and rename it into place.
+Only stage 0 is supported. Newly tracked paths use the v3 intent-to-add flag and an empty blob ID until saved. `write-tree` skips these paths. CoGit rejects other special flags, required extensions, duplicates, unsorted entries, and paths that would be both a file and a parent directory. It skips optional extensions with uppercase signatures and drops them on rewrite. Updates use an exclusive `index.lock`, validate the old state, sync the new file, and rename it into place.
 
 [Index codec](../src/index.rs) · [Tree construction](../src/snapshot.rs) · [Staging tests](../tests/stage.rs) · [Index tests](../tests/index.rs)

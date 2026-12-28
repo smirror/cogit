@@ -2,7 +2,7 @@
 
 [Feature guides](README.md) · Step 4 · [Previous: Staging](staging.md) · [Next: Commits](commits.md)
 
-At this point the index contains `A`, the file on disk contains `B`, and there is no commit yet.
+Normally `cogit` lists tracked changes and untracked files, and `cogit diff` compares tracked files with the last save. This exercise uses [existing picks](tracking.md#existing-picks) instead: the index contains `A`, the file on disk contains `B`, and there is no commit yet.
 
 ```sh
 cogit

@@ -48,6 +48,7 @@ pub fn from_commit(repo: &Repository, id: ObjectId) -> io::Result<Snapshot> {
                     Tracked {
                         mode: entry.mode,
                         id: entry.id,
+                        intent: false,
                     },
                 );
             }
@@ -62,6 +63,9 @@ pub fn write_tree(repo: &Repository, entries: &Snapshot) -> io::Result<ObjectId>
     let store = repo.objects();
     let mut root = Directory::default();
     for (path, tracked) in entries {
+        if tracked.intent {
+            continue; // Tracking a path is not a request to store an empty file.
+        }
         store.read_blob(&tracked.id)?;
         let mut parts = path.split(|&c| c == b'/');
         let name = parts.next_back().unwrap();

@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Run 'cogit' to see your branch, changes and next steps.\nStart: init → config → pick <path> → save <message> → log.\nRun 'cogit config --help' for identity setup.\nOnly listed commands are currently implemented."
+    after_help = "Run 'cogit' to see your branch, changes and next steps.\nStart: init → config → track <path> → save <message> → log.\nRun 'cogit config --help' for identity setup.\nOnly listed commands are currently implemented."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,6 +29,27 @@ struct Paths {
     paths: Vec<PathBuf>,
 }
 
+const SAVE_HELP: &str = "Examples:\n  cogit save 'Fix a typo'\n  cogit save 'Update docs' README.md docs/\n\nRun 'cogit track <path>' once for each new file. Later edits need only 'cogit save'.\nSet your identity with 'cogit config user.name' and 'cogit config user.email'.\nGIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL override individual settings.\n\nCompatibility: existing picks take precedence. Review them with 'cogit diff --cached'.";
+
+#[derive(Args)]
+struct SaveArgs {
+    #[arg(
+        required_unless_present = "option_message",
+        conflicts_with = "option_message"
+    )]
+    message: Option<String>,
+    #[arg(short = 'm', long = "message", value_name = "MESSAGE")]
+    option_message: Option<String>,
+}
+
+impl SaveArgs {
+    fn text(self) -> String {
+        self.message
+            .or(self.option_message)
+            .expect("clap requires a message")
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Initialize or repair .cogit in the current directory.
@@ -38,36 +59,41 @@ enum Command {
         after_help = "Examples:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\n  cogit config user.name\n  cogit config --list\n  cogit config --unset user.email\n\nSettings live in .cogit/config. Git identity environment variables override them."
     )]
     Config(cmd::config::ConfigArgs),
-    /// Pick the current version of each path for the next save, including deletions.
-    #[command(visible_alias = "add")]
+    /// Start tracking files. Save reads their contents later.
+    Track(Paths),
+    /// Stop tracking files without deleting them from disk.
+    Forget {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Save current tracked changes, optionally limited to specific paths.
+    #[command(override_usage = "cogit save <MESSAGE> [PATH]...\n       cogit save -m <MESSAGE>", after_help = SAVE_HELP)]
+    Save {
+        #[command(flatten)]
+        args: SaveArgs,
+        /// Limit this save to the named tracked files or directories.
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// Compatibility: pick the current version for the next commit.
+    #[command(hide = true, alias = "add")]
     Pick(Paths),
     /// Undo a pick without changing your working files.
+    #[command(hide = true)]
     Unpick(Paths),
-    /// Save only picked changes. Edits made after picking stay on disk.
-    #[command(
-        visible_alias = "commit",
-        override_usage = "cogit save <MESSAGE>\n       cogit save -m <MESSAGE>",
-        after_help = "Example: cogit save 'Fix a typo'\nSet your identity once per repository:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\nGIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL\noverride individual settings.\n\nUse 'cogit pick <path>' and review with 'cogit diff --cached'.\n'cogit commit -m <message>' and 'cogit save -m <message>' also work."
-    )]
-    Save {
-        #[arg(
-            required_unless_present = "option_message",
-            conflicts_with = "option_message"
-        )]
-        message: Option<String>,
-        #[arg(short = 'm', long = "message", value_name = "MESSAGE")]
-        option_message: Option<String>,
-    },
+    /// Record the index only (compatibility mode).
+    #[command(hide = true, after_help = SAVE_HELP)]
+    Commit(SaveArgs),
     /// List local branches, or create one at HEAD without switching.
     Branch { name: Option<String> },
     /// Fast-forward or merge independent path changes from a local branch.
     Merge { name: String },
     /// Switch to a branch, creating it at the current commit if missing.
     #[command(
-        after_help = "Make a first save before creating a branch. Pick and save edits to tracked files before changing branches."
+        after_help = "Make a first save before creating a branch. Save edits to tracked files before changing branches."
     )]
     Switch { name: String },
-    /// Restore a named tracked file from the index; never removes untracked files.
+    /// Restore a tracked file. Never removes untracked files.
     Restore {
         /// For edited files, approve the exact current blob ID after reviewing diff.
         #[arg(long)]
@@ -76,17 +102,17 @@ enum Command {
     },
     /// Recover files and index after an interrupted worktree operation.
     Recover,
-    /// Remove unchanged tracked files and pick their deletion.
+    /// Remove unchanged tracked files from disk and the next save.
     Rm {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
-    /// Show staged (left), unstaged (right) and untracked (??) paths.
+    /// Show changes in compact Git format. Run bare cogit for next steps.
     #[command(visible_alias = "st")]
     Status,
-    /// Compare index to worktree, or HEAD to index with --cached.
+    /// Compare tracked files with the last save.
     Diff {
-        #[arg(long, visible_alias = "staged")]
+        #[arg(long, alias = "staged", hide = true)]
         cached: bool,
         #[arg(long)]
         name_status: bool,
@@ -187,6 +213,14 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
         Command::Config(args) => cmd::config::run(args),
+        Command::Track(Paths { paths, .. }) => {
+            cogit::stage::track(&Repository::discover(".")?, &paths)?;
+            Ok(Vec::new())
+        }
+        Command::Forget { paths } => {
+            cogit::stage::forget(&Repository::discover(".")?, &paths)?;
+            Ok(Vec::new())
+        }
         Command::Pick(Paths { paths, .. }) => {
             cogit::stage::add(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
@@ -227,10 +261,8 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::stage::rm(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
-        Command::Save {
-            message,
-            option_message,
-        } => cmd::daily::commit(message.or(option_message).expect("clap requires a message")),
+        Command::Save { args, paths } => cmd::daily::save(args.text(), &paths, false),
+        Command::Commit(args) => cmd::daily::save(args.text(), &[], true),
         Command::Status => cmd::daily::status(false),
         Command::Diff {
             cached,

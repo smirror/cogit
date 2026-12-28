@@ -25,7 +25,7 @@ The file reads `ref: refs/heads/main`. Git prints `refs/heads/main`. The name ex
 | `config` | Repository format and [local commit identity](config.md) |
 | `info/exclude` | Local [ignore patterns](staging.md#ignore-rules) |
 
-The [index](staging.md) is written when you stage a change. Running `init` again fills in missing entries without overwriting existing files. It is not a reset or a way to discard history.
+The [index](staging.md) is written when you [track a file](tracking.md). Running `init` again fills in missing entries without overwriting existing files. It is not a reset or a way to discard history.
 
 ## Discovery and format checks
 

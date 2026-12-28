@@ -20,7 +20,7 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | --- | --- | --- |
 | 1. [Repository](repository.md) and [identity](config.md) | Where do repository settings and my name go? | `init`, `config` |
 | 2. [Objects](objects.md) | How do bytes become a blob, then a named tree entry? | `hash-object`, `cat-file`, `mktree`, `ls-tree` |
-| 3. [Staging](staging.md) | What exactly will the next commit record? | `pick`, `unpick`, `rm`, `ls-files`, `write-tree` |
+| 3. [Everyday tracking](tracking.md) and [Git index exercise](staging.md) | How does tracking a file differ from selecting a version? | `track`, `forget`, `rm`, `ls-files`, `write-tree` |
 | 4. [Status and diff](status-diff.md) | Why can one file have two changes? | `cogit` (no arguments), `status`, `diff` |
 | 5. [Commits](commits.md) | Which version was saved? | `save`, `commit-tree` |
 | 6. [History and refs](history.md) | How does HEAD find a commit and its parents? | `log`, `rev-parse`, `update-ref` |
@@ -35,10 +35,10 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | State | What it holds | What changes it |
 | --- | --- | --- |
 | HEAD | A reference or a direct commit ID. The commit points to a tree. | `save`, `switch`, `merge`, low-level `update-ref` |
-| Index | Paths mapped to file modes and blob IDs | `pick`, `unpick`, `rm`, `switch`, `merge` |
+| Index | Tracked names, file modes and blob IDs | `track`, `forget`, `save`, `rm`, `switch`, `merge` |
 | Worktree | The actual files you edit | Your editor, `rm`, `switch`, `restore`, `merge` |
 
-`pick` copies a version **into** the index. `unpick` resets that entry to HEAD without touching your files. `save` records the index. `restore` copies a version **out of** the index. None of these commands silently combines all three steps.
+Ordinarily `track` registers a path and `save` reads its current bytes. The index exercise uses the compatibility commands `pick` and `unpick` to show how Git can also select a specific version. `restore` copies a saved or explicitly picked version back to disk.
 
 ## Verification
 

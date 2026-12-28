@@ -2,7 +2,7 @@
 
 [Feature guides](README.md) · Step 5 · [Previous: Status and diff](status-diff.md) · [Next: History and refs](history.md)
 
-`cogit save "message"` records only the versions you picked. It builds a tree from the index, records the current commit as the parent if one exists, and updates the current ref. It never stages or rewrites worktree files. `cogit save -m <message>` and `cogit commit -m <message>` still work.
+`cogit save "message"` normally records the current versions of [tracked files](tracking.md), builds a tree, records the current commit as the parent if one exists, and updates the index and current ref. It does not rewrite worktree files. The previous exercise deliberately used `pick` to prepare a specific version, so the first save honors that version. The second save needs no `pick`.
 
 ```sh
 first=$(cogit save 'record A')
@@ -12,7 +12,6 @@ cogit ls-files --stage
 cogit hash note
 test "$(git --git-dir=.cogit show HEAD:note)" = A
 test "$(cat note)" = B
-cogit pick note
 second=$(cogit save 'record B')
 cogit status
 ```
@@ -21,7 +20,7 @@ After `save`, `st` shows ` M note`. Compare the blob ID in `ls-tree HEAD` with t
 
 ## Identity and errors
 
-Set `user.name` and `user.email` once with [cogit config](config.md), as in the [repository exercise](repository.md). The environment variables `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` override individual fields. A missing identity, blank message, or unchanged index prevents a normal commit. If the branch changed while the commit was being written, inspect [history](history.md) before retrying.
+Set `user.name` and `user.email` once with [cogit config](config.md), as in the [repository exercise](repository.md). The environment variables `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` override individual fields. A missing identity, blank message, or unchanged snapshot prevents a normal commit. If the branch changed while the commit was being written, inspect [history](history.md) before retrying.
 
 Optional `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` accept RFC 3339 or `@seconds ±HHMM`, for example `@1700000000 +0530`. The default is the current time in UTC. Precision is one second; leap seconds are rejected.
 

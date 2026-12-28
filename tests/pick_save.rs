@@ -16,7 +16,7 @@ fn overview_and_save_distinguish_picked_bytes_from_later_edits() {
     let overview = || String::from_utf8(success(&mut s.cogit())).unwrap();
     let before = overview();
     assert!(
-        before.contains("Branch: main") && before.contains("New") && before.contains("cogit pick")
+        before.contains("Branch: main") && before.contains("New") && before.contains("cogit track")
     );
     assert!(!s.work.join(".cogit/index").exists());
     success(s.cogit().args(["pick", "note"]));
@@ -37,7 +37,9 @@ fn overview_and_save_distinguish_picked_bytes_from_later_edits() {
     );
     assert_eq!(fs::read(note).unwrap(), b"later\n");
     assert_eq!(success(s.cogit().arg("st")), b" M note\n");
-    assert!(!overview().contains("cogit save"));
+    // Once the legacy pick is saved, ordinary tracked edits need no new pick.
+    assert!(overview().contains("cogit save"));
+    assert!(!overview().contains("cogit pick"));
 }
 
 #[test]

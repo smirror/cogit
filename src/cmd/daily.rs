@@ -1,35 +1,50 @@
 use super::commit_tree;
-use cogit::index::{self, IndexLock, Snapshot, Tracked};
+use cogit::index::{self, Snapshot, Tracked};
 use cogit::object::tree::quote_name;
 use cogit::repository::Repository;
-use cogit::{snapshot, work};
+use cogit::workspace::Workspace;
+use cogit::{snapshot, stage, work};
 use similar::TextDiff;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
-pub fn commit(message: String) -> io::Result<Vec<u8>> {
+pub fn save(message: String, paths: &[PathBuf], index_only: bool) -> io::Result<Vec<u8>> {
     if message.trim().is_empty() {
         return Err(io::Error::other(
             "supply a non-empty message: cogit save \"message\"",
         ));
     }
     let repo = Repository::discover(".")?;
-    let _guard = cogit::workspace::guard(&repo, false)?;
-    let _lock = IndexLock::acquire(&repo)?;
-    let before = repo.resolve_ref("HEAD")?;
-    let entries = index::read(&repo)?;
-    let parent = snapshot::from_tip(&repo, before.id)?;
-    if entries == parent {
+    let ws = Workspace::begin(&repo)?;
+    let parent = snapshot::from_tip(&repo, ws.head.id)?;
+    if !parent.is_empty() && !repo.git_dir().join("index").try_exists()? {
         return Err(io::Error::other(
-            "nothing picked; use 'cogit pick <path>' before saving",
+            "missing index; refusing to record deletions",
         ));
     }
-    let tree = snapshot::write_tree(&repo, &entries)?;
-    let id = commit_tree::create(&repo, tree, before.id.into_iter().collect(), vec![message])?;
-    if index::read(&repo)? != entries {
-        return Err(io::Error::other("index changed during commit; retry"));
+    let legacy = index_only || stage::has_picks(&parent, &ws.index);
+    let (entries, next) = if legacy {
+        if !paths.is_empty() || ws.index.values().any(|entry| entry.intent) {
+            return Err(io::Error::other("cannot mix picked content and tracking; review 'cogit diff --cached' and unpick first"));
+        }
+        (ws.index.clone(), ws.index.clone())
+    } else {
+        stage::prepare_save(&repo, &parent, &ws.index, paths)?
+    };
+    if entries == parent {
+        return Err(io::Error::other(if legacy {
+            "nothing picked"
+        } else {
+            "no tracked changes to save; use 'cogit track <path>' for new files"
+        }));
     }
-    repo.update_resolved(&before, id)?;
+    let tree = snapshot::write_tree(&repo, &entries)?;
+    let id = commit_tree::create(&repo, tree, ws.head.id.into_iter().collect(), vec![message])?;
+    ws.save(id, next)?;
+    if legacy && !index_only {
+        eprintln!("cogit: saved existing picks only; later edits remain on disk");
+    }
     Ok(format!("{id}\n").into_bytes())
 }
 
@@ -45,7 +60,8 @@ fn union<'a>(a: &'a Snapshot, b: &'a Snapshot) -> BTreeSet<&'a Vec<u8>> {
     a.keys().chain(b.keys()).collect()
 }
 
-/// Bare `cogit` explains the same two comparisons as the compact `status`.
+/// The everyday view compares working files with HEAD. Old picks retain
+/// their two-part view until they are saved or explicitly unpicked.
 pub fn status(overview: bool) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let tip = repo.resolve_ref("HEAD")?;
@@ -55,13 +71,31 @@ pub fn status(overview: bool) -> io::Result<Vec<u8>> {
     let current = work::tracked(&repo, &index, &paths)?;
     let ignore = work::Ignore::load(&repo)?;
     let mut out = Vec::new();
-    let mut picked = Vec::new();
+    let legacy = stage::has_picks(&head, &index);
+    let mut pending = Vec::new();
     let mut remaining = Vec::new();
+    let mut missing = false;
     for p in union(&head, &index) {
-        let a = change(head.get(p), index.get(p));
-        let b = change(index.get(p), current.get(p));
-        if overview {
-            describe(&mut picked, a, p)?;
+        let saved = head.get(p);
+        let entry = index.get(p).filter(|item| !item.intent);
+        let a = change(saved, entry);
+        let b = if saved.is_none() && entry.is_none() && !current.contains_key(p) {
+            missing = true;
+            b'!'
+        } else {
+            change(entry, current.get(p))
+        };
+        if overview && !legacy {
+            let kind = if !index.contains_key(p) && paths.contains(p) {
+                b'F'
+            } else if b == b'!' {
+                b'!'
+            } else {
+                change(saved, current.get(p))
+            };
+            describe(&mut pending, kind, p)?;
+        } else if overview {
+            describe(&mut pending, a, p)?;
             describe(&mut remaining, b, p)?;
         } else if [a, b] != *b"  " {
             out.extend([a, b, b' ']);
@@ -74,7 +108,9 @@ pub fn status(overview: bool) -> io::Result<Vec<u8>> {
         .filter(|p| !index.contains_key(*p) && !ignore.matches(p))
     {
         if overview {
-            describe(&mut remaining, b'?', p)?;
+            if legacy || !head.contains_key(p) {
+                describe(&mut remaining, b'?', p)?;
+            }
         } else {
             out.extend(b"?? ");
             quote_name(&mut out, p)?;
@@ -91,32 +127,54 @@ pub fn status(overview: bool) -> io::Result<Vec<u8>> {
     } else {
         writeln!(out, "HEAD: {}", tip.target())?;
     }
-    if picked.is_empty() && remaining.is_empty() {
+    if pending.is_empty() && remaining.is_empty() {
         if tip.id.is_none() {
             writeln!(
                 out,
-                "No saves yet. Create a file, then run 'cogit pick <path>'."
+                "No saves yet. Create a file, then run 'cogit track <path>'."
             )?;
         } else {
             writeln!(out, "Working tree clean.")?;
         }
         return Ok(out);
     }
-    if !picked.is_empty() {
-        writeln!(out, "\nPicked for save:")?;
-        out.extend(&picked);
+    if !pending.is_empty() {
+        writeln!(
+            out,
+            "\n{}:",
+            if legacy {
+                "Picked for save"
+            } else {
+                "Tracked changes"
+            }
+        )?;
+        out.extend(&pending);
     }
     if !remaining.is_empty() {
-        writeln!(out, "\nNot picked:")?;
+        writeln!(
+            out,
+            "\n{}:",
+            if legacy { "Not picked" } else { "Untracked" }
+        )?;
         out.extend(&remaining);
     }
     writeln!(out, "\nNext:")?;
-    if !remaining.is_empty() {
-        writeln!(out, "  cogit pick <path>     Include the current version")?;
-    }
-    if !picked.is_empty() {
+    if legacy {
         writeln!(out, "  cogit unpick <path>   Keep the file, undo the pick")?;
         writeln!(out, "  cogit save \"message\"  Record picked changes")?;
+    } else {
+        if !remaining.is_empty() {
+            writeln!(out, "  cogit track <path>    Start tracking a new file")?;
+        }
+        if missing {
+            writeln!(
+                out,
+                "  Recreate missing new files or use 'cogit forget <path>'."
+            )?;
+        } else if !pending.is_empty() {
+            writeln!(out, "  cogit diff            Review tracked changes")?;
+            writeln!(out, "  cogit save \"message\"  Save tracked changes")?;
+        }
     }
     Ok(out)
 }
@@ -126,6 +184,8 @@ fn describe(out: &mut Vec<u8>, kind: u8, path: &[u8]) -> io::Result<()> {
         b'A' | b'?' => "New",
         b'M' => "Modified",
         b'D' => "Deleted",
+        b'F' => "Forgotten",
+        b'!' => "Missing",
         _ => return Ok(()),
     };
     write!(out, "  {label:<10}")?;
@@ -137,11 +197,20 @@ fn describe(out: &mut Vec<u8>, kind: u8, path: &[u8]) -> io::Result<()> {
 pub fn diff(cached: bool, name_status: bool) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let index = index::read(&repo)?;
+    let head = snapshot::head(&repo)?;
     let (old, new) = if cached {
-        (snapshot::head(&repo)?, index)
+        (
+            head,
+            index.into_iter().filter(|(_, item)| !item.intent).collect(),
+        )
     } else {
         let current = work::tracked(&repo, &index, &work::paths(&repo)?)?;
-        (index, current)
+        let old = if stage::has_picks(&head, &index) {
+            index
+        } else {
+            head
+        };
+        (old, current)
     };
     let mut out = Vec::new();
     for path in union(&old, &new) {
