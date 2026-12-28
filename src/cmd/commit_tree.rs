@@ -64,7 +64,19 @@ fn identity(role: &str, now: u64) -> io::Result<Signature> {
             Err(_) => value.strip_prefix('@').unwrap_or(&value).to_owned(),
         },
     };
-    Signature::new(&name, &email, &date)
+    // Git formats a newly supplied offset numerically. A stored -0000,
+    // however, is part of the object ID and must survive Commit::decode.
+    let date = match date.strip_suffix(" -0000") {
+        Some(seconds) => format!("{seconds} +0000"),
+        None => date,
+    };
+    Signature::new(ident_field(&name), ident_field(&email), &date)
+}
+
+// Trim Git's boundary punctuation from environment inputs only. Periods
+// (e.g. "Alice Jr.") and punctuation inside a name are significant.
+fn ident_field(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '"', '\'', ',', ':', ';', '\\'])
 }
 
 fn input(message: impl Into<String>) -> io::Error {

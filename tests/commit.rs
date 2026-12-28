@@ -89,6 +89,81 @@ fn independent_commit_trees_match_for_root_branch_and_merge() {
 }
 
 #[test]
+fn generated_identities_match_git_without_rewriting_stored_headers() {
+    let native = Sandbox::new();
+    let ours = Sandbox::new();
+    for s in [&native, &ours] {
+        success(s.cogit().arg("init"));
+    }
+    let tree = success_with_input(native.git().arg("mktree"), b"");
+    assert_eq!(tree, success_with_input(ours.cogit().arg("mktree"), b""));
+    let tree = std::str::from_utf8(&tree).unwrap().trim();
+    for (name, email, committer, date) in [
+        ("Alice Jr.", "a@example.com", "Bob", "@1700000000 -0330"),
+        (",Alice:", "a@example.com", "Bob", "@1700000000 -0330"),
+        (
+            "\"Alice\"",
+            "'a@example.org;",
+            " :Bob, ",
+            "@1700000000 +0530",
+        ),
+        ("A. O'Neil", "a.b@example.org", "Jr.", "@1700000000 -0000"),
+        (
+            "\\A: B\\",
+            "a@example.org",
+            "B; C",
+            "2000-01-02T03:04:05-00:30",
+        ),
+    ] {
+        let create = |mut cmd: Command| {
+            success(
+                cmd.args(["commit-tree", tree, "-m", "subject"])
+                    .env("GIT_AUTHOR_NAME", name)
+                    .env("GIT_AUTHOR_EMAIL", email)
+                    .env("GIT_AUTHOR_DATE", date)
+                    .env("GIT_COMMITTER_NAME", committer),
+            )
+        };
+        let expected = create(native.git());
+        assert_eq!(
+            create(ours.cogit()),
+            expected,
+            "{name:?}, {committer:?}, {date}"
+        );
+        let id = std::str::from_utf8(&expected).unwrap().trim();
+        let args = ["cat-file", "-p", id];
+        let bytes = success(native.git().args(args));
+        assert_eq!(success(ours.cogit().args(args)), bytes);
+        assert_eq!(
+            success(native.cogit().args(args)),
+            success(ours.git().args(args))
+        );
+    }
+    for bad in ["", ",;:", "A\nB", "A<B>"] {
+        failure(
+            ours.cogit()
+                .args(["commit-tree", tree, "-m", "bad"])
+                .env("GIT_AUTHOR_NAME", bad),
+        );
+    }
+    // Object decoding must not apply the command's identity cleanup a second time.
+    let raw = format!(
+        "tree {tree}\nauthor ,Alice: <a@b> 1 -0000\ncommitter Alice Jr. <b@c> 2 +0530\n\noriginal"
+    );
+    let id = success_with_input(
+        native
+            .git()
+            .args(["hash-object", "-w", "-t", "commit", "--stdin"]),
+        raw.as_bytes(),
+    );
+    let id = std::str::from_utf8(&id).unwrap().trim();
+    assert_eq!(
+        success(native.cogit().args(["cat-file", "-p", id])),
+        raw.as_bytes()
+    );
+}
+
+#[test]
 fn malformed_headers_dates_and_ids_never_change_identity_silently() {
     for bad in [
         "0 +2400",
