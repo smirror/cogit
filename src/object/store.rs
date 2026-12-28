@@ -85,6 +85,7 @@ impl ObjectStore {
         let max_uncompressed = MAX_BLOB_SIZE + MAX_HEADER_SIZE as u64;
         let mut raw = Vec::new();
         let mut limited = decoder.take(max_uncompressed + 1);
+        // Draining forces flate2 to observe StreamEnd; a truncated zlib trailer is an error.
         limited.read_to_end(&mut raw)?;
         let decoder = limited.into_inner();
         if raw.len() as u64 > max_uncompressed {

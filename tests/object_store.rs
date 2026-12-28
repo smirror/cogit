@@ -16,17 +16,37 @@ fn object_path(root: &std::path::Path, id: &ObjectId) -> std::path::PathBuf {
     root.join(&hex[..2]).join(&hex[2..])
 }
 
+fn encode(raw: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(raw).unwrap();
+    encoder.finish().unwrap()
+}
+
 fn write_encoded(root: &std::path::Path, id: &ObjectId, raw: &[u8]) {
     write_encoded_with_suffix(root, id, raw, b"");
 }
 
 fn write_encoded_with_suffix(root: &std::path::Path, id: &ObjectId, raw: &[u8], suffix: &[u8]) {
+    let mut compressed = encode(raw);
+    compressed.extend_from_slice(suffix);
+    write_compressed(root, id, &compressed);
+}
+
+fn write_encoded_missing_tail(
+    root: &std::path::Path,
+    id: &ObjectId,
+    raw: &[u8],
+    missing_bytes: usize,
+) {
+    let mut compressed = encode(raw);
+    assert!(missing_bytes <= compressed.len());
+    compressed.truncate(compressed.len() - missing_bytes);
+    write_compressed(root, id, &compressed);
+}
+
+fn write_compressed(root: &std::path::Path, id: &ObjectId, compressed: &[u8]) {
     let path = object_path(root, id);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(raw).unwrap();
-    let mut compressed = encoder.finish().unwrap();
-    compressed.extend_from_slice(suffix);
     fs::write(path, compressed).unwrap();
 }
 
@@ -188,6 +208,27 @@ fn trailing_bytes_after_a_complete_zlib_stream_are_rejected() {
         store.read_blob(&blob.object_id()).unwrap_err().kind(),
         ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn zlib_integrity_accepts_matching_streams_and_rejects_truncated_checksums() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("objects");
+    let store = ObjectStore::new(&root);
+    let blob = Blob::new(b"matching object bytes".to_vec());
+    let id = blob.object_id();
+    let raw = blob.as_bytes();
+
+    write_encoded(&root, &id, &raw);
+    assert_eq!(store.read_blob(&id).unwrap(), blob);
+
+    for missing_checksum_bytes in [1, 2, 4] {
+        write_encoded_missing_tail(&root, &id, &raw, missing_checksum_bytes);
+        assert!(
+            store.read_blob(&id).is_err(),
+            "accepted a zlib stream missing {missing_checksum_bytes} checksum bytes"
+        );
+    }
 }
 
 #[test]
