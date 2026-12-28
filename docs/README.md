@@ -20,9 +20,9 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | --- | --- | --- |
 | 1. [Repository](repository.md) and [identity](config.md) | Where do repository settings and my name go? | `init`, `config` |
 | 2. [Objects](objects.md) | How do bytes become a blob, then a named tree entry? | `hash-object`, `cat-file`, `mktree`, `ls-tree` |
-| 3. [Staging](staging.md) | What exactly will the next commit record? | `add`, `rm`, `ls-files`, `write-tree` |
-| 4. [Status and diff](status-diff.md) | Why can one file have two changes? | `status`, `diff` |
-| 5. [Commits](commits.md) | Which version was saved? | `commit`, `save`, `commit-tree` |
+| 3. [Staging](staging.md) | What exactly will the next commit record? | `pick`, `unpick`, `rm`, `ls-files`, `write-tree` |
+| 4. [Status and diff](status-diff.md) | Why can one file have two changes? | `cogit` (no arguments), `status`, `diff` |
+| 5. [Commits](commits.md) | Which version was saved? | `save`, `commit-tree` |
 | 6. [History and refs](history.md) | How does HEAD find a commit and its parents? | `log`, `rev-parse`, `update-ref` |
 | 7. [Branches](branches.md) | How is creating a branch different from switching to it? | `branch`, `switch` |
 | 8. [Merge](merge.md) | When does a merge need a second parent? | `merge` |
@@ -34,11 +34,11 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 
 | State | What it holds | What changes it |
 | --- | --- | --- |
-| HEAD | A reference or a direct commit ID. The commit points to a tree. | `commit`, `switch`, `merge`, low-level `update-ref` |
-| Index | Paths mapped to file modes and blob IDs | `add`, `rm`, `switch`, `merge` |
+| HEAD | A reference or a direct commit ID. The commit points to a tree. | `save`, `switch`, `merge`, low-level `update-ref` |
+| Index | Paths mapped to file modes and blob IDs | `pick`, `unpick`, `rm`, `switch`, `merge` |
 | Worktree | The actual files you edit | Your editor, `rm`, `switch`, `restore`, `merge` |
 
-`add` copies a version **into** the index. `commit` records the index. `restore` copies a version **out of** the index. None of these commands silently combines all three steps.
+`pick` copies a version **into** the index. `unpick` resets that entry to HEAD without touching your files. `save` records the index. `restore` copies a version **out of** the index. None of these commands silently combines all three steps.
 
 ## Verification
 

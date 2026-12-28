@@ -79,8 +79,28 @@ pub fn list(repo: &Repository) -> io::Result<String> {
     Ok(out)
 }
 
-pub fn switch(repo: &Repository, name: &str) -> io::Result<()> {
+pub enum SwitchResult {
+    Current,
+    Created,
+    Switched,
+}
+
+pub fn switch(repo: &Repository, name: &str) -> io::Result<SwitchResult> {
     let ws = Workspace::begin(repo)?;
     let branch = resolve(repo, name)?;
-    ws.checkout(Movement::Switch(&branch))
+    if branch.target() == ws.head.target() {
+        return Ok(SwitchResult::Current);
+    }
+    if branch.id.is_none() {
+        let id = ws
+            .head
+            .id
+            .ok_or_else(|| invalid("make your first save before creating a branch"))?;
+        ws.ensure_clean()?;
+        // The new branch has the same tree, so no files or index need updating.
+        crate::refs::LockedHead::create_and_switch(repo, &ws.head, &branch, id)?;
+        return Ok(SwitchResult::Created);
+    }
+    ws.checkout(Movement::Switch(&branch))?;
+    Ok(SwitchResult::Switched)
 }

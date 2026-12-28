@@ -10,7 +10,7 @@ use std::io::{self, Write};
 pub fn commit(message: String) -> io::Result<Vec<u8>> {
     if message.trim().is_empty() {
         return Err(io::Error::other(
-            "supply a non-empty commit message with -m",
+            "supply a non-empty message: cogit save \"message\"",
         ));
     }
     let repo = Repository::discover(".")?;
@@ -18,14 +18,10 @@ pub fn commit(message: String) -> io::Result<Vec<u8>> {
     let _lock = IndexLock::acquire(&repo)?;
     let before = repo.resolve_ref("HEAD")?;
     let entries = index::read(&repo)?;
-    let parent = before
-        .id
-        .map(|id| snapshot::from_commit(&repo, id))
-        .transpose()?
-        .unwrap_or_default();
+    let parent = snapshot::from_tip(&repo, before.id)?;
     if entries == parent {
         return Err(io::Error::other(
-            "nothing staged; use add or rm before commit",
+            "nothing picked; use 'cogit pick <path>' before saving",
         ));
     }
     let tree = snapshot::write_tree(&repo, &entries)?;
@@ -49,18 +45,25 @@ fn union<'a>(a: &'a Snapshot, b: &'a Snapshot) -> BTreeSet<&'a Vec<u8>> {
     a.keys().chain(b.keys()).collect()
 }
 
-pub fn status() -> io::Result<Vec<u8>> {
+/// Bare `cogit` explains the same two comparisons as the compact `status`.
+pub fn status(overview: bool) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
-    let head = snapshot::head(&repo)?;
+    let tip = repo.resolve_ref("HEAD")?;
+    let head = snapshot::from_tip(&repo, tip.id)?;
     let index = index::read(&repo)?;
     let paths = work::paths(&repo)?;
     let current = work::tracked(&repo, &index, &paths)?;
     let ignore = work::Ignore::load(&repo)?;
     let mut out = Vec::new();
+    let mut picked = Vec::new();
+    let mut remaining = Vec::new();
     for p in union(&head, &index) {
         let a = change(head.get(p), index.get(p));
         let b = change(index.get(p), current.get(p));
-        if [a, b] != *b"  " {
+        if overview {
+            describe(&mut picked, a, p)?;
+            describe(&mut remaining, b, p)?;
+        } else if [a, b] != *b"  " {
             out.extend([a, b, b' ']);
             quote_name(&mut out, p)?;
             out.push(b'\n');
@@ -70,11 +73,65 @@ pub fn status() -> io::Result<Vec<u8>> {
         .iter()
         .filter(|p| !index.contains_key(*p) && !ignore.matches(p))
     {
-        out.extend(b"?? ");
-        quote_name(&mut out, p)?;
-        out.push(b'\n');
+        if overview {
+            describe(&mut remaining, b'?', p)?;
+        } else {
+            out.extend(b"?? ");
+            quote_name(&mut out, p)?;
+            out.push(b'\n');
+        }
+    }
+    if !overview {
+        return Ok(out);
+    }
+    if let Some(branch) = tip.target().strip_prefix("refs/heads/") {
+        writeln!(out, "Branch: {branch}")?;
+    } else if let Some(id) = tip.id {
+        writeln!(out, "HEAD: {id}")?;
+    } else {
+        writeln!(out, "HEAD: {}", tip.target())?;
+    }
+    if picked.is_empty() && remaining.is_empty() {
+        if tip.id.is_none() {
+            writeln!(
+                out,
+                "No saves yet. Create a file, then run 'cogit pick <path>'."
+            )?;
+        } else {
+            writeln!(out, "Working tree clean.")?;
+        }
+        return Ok(out);
+    }
+    if !picked.is_empty() {
+        writeln!(out, "\nPicked for save:")?;
+        out.extend(&picked);
+    }
+    if !remaining.is_empty() {
+        writeln!(out, "\nNot picked:")?;
+        out.extend(&remaining);
+    }
+    writeln!(out, "\nNext:")?;
+    if !remaining.is_empty() {
+        writeln!(out, "  cogit pick <path>     Include the current version")?;
+    }
+    if !picked.is_empty() {
+        writeln!(out, "  cogit unpick <path>   Keep the file, undo the pick")?;
+        writeln!(out, "  cogit save \"message\"  Record picked changes")?;
     }
     Ok(out)
+}
+
+fn describe(out: &mut Vec<u8>, kind: u8, path: &[u8]) -> io::Result<()> {
+    let label = match kind {
+        b'A' | b'?' => "New",
+        b'M' => "Modified",
+        b'D' => "Deleted",
+        _ => return Ok(()),
+    };
+    write!(out, "  {label:<10}")?;
+    quote_name(out, path)?;
+    out.push(b'\n');
+    Ok(())
 }
 
 pub fn diff(cached: bool, name_status: bool) -> io::Result<Vec<u8>> {

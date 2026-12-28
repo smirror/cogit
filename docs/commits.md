@@ -2,18 +2,18 @@
 
 [Feature guides](README.md) · Step 5 · [Previous: Status and diff](status-diff.md) · [Next: History and refs](history.md)
 
-`cogit commit -m <message>` and `cogit save -m <message>` use the same code. Both build a tree from the index, record the current commit as the parent if one exists, and update the current ref. Neither stages or rewrites the worktree.
+`cogit save "message"` records only the versions you picked. It builds a tree from the index, records the current commit as the parent if one exists, and updates the current ref. It never stages or rewrites worktree files. `cogit save -m <message>` and `cogit commit -m <message>` still work.
 
 ```sh
-first=$(cogit save -m 'record A')
+first=$(cogit save 'record A')
 cogit st
 cogit ls-tree HEAD
 cogit ls-files --stage
 cogit hash note
 test "$(git --git-dir=.cogit show HEAD:note)" = A
 test "$(cat note)" = B
-cogit add note
-second=$(cogit commit -m 'record B')
+cogit pick note
+second=$(cogit save 'record B')
 cogit status
 ```
 

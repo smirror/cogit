@@ -4,11 +4,7 @@ use crate::{snapshot, work};
 use std::io;
 use std::path::PathBuf;
 
-pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
-    let _guard = crate::workspace::guard(repo, false)?;
-    let lock = IndexLock::acquire(repo)?;
-    let old = index::read(repo)?;
-    let mut next = old.clone();
+fn selection(repo: &Repository, inputs: &[PathBuf]) -> io::Result<Vec<Vec<u8>>> {
     let mut selected = inputs
         .iter()
         .map(|p| work::relative(repo, p))
@@ -16,6 +12,15 @@ pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     if selected.is_empty() {
         selected.push(Vec::new());
     }
+    Ok(selected)
+}
+
+pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
+    let _guard = crate::workspace::guard(repo, false)?;
+    let lock = IndexLock::acquire(repo)?;
+    let old = index::read(repo)?;
+    let mut next = old.clone();
+    let selected = selection(repo, inputs)?;
     let paths = work::paths(repo)?;
     let ignore = work::Ignore::load(repo)?;
     for prefix in selected {
@@ -51,10 +56,43 @@ pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     lock.publish(&old, &next)
 }
 
+/// Reset just the selected index entries to HEAD (empty before the first save).
+/// Both sides matter: a picked deletion exists only in HEAD, a new file only in the index.
+pub fn unpick(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
+    let _guard = crate::workspace::guard(repo, false)?;
+    let lock = IndexLock::acquire(repo)?;
+    let old = index::read(repo)?;
+    let before = repo.resolve_ref("HEAD")?;
+    let head = snapshot::from_tip(repo, before.id)?;
+    let mut next = old.clone();
+    for prefix in selection(repo, inputs)? {
+        let mut found = false;
+        for path in old.keys().filter(|p| work::within(p, &prefix)) {
+            next.remove(path);
+            found = true;
+        }
+        for (path, entry) in head.iter().filter(|(p, _)| work::within(p, &prefix)) {
+            next.insert(path.clone(), *entry);
+            found = true;
+        }
+        if !found && !prefix.is_empty() {
+            return Err(invalid(format!(
+                "no picked or tracked path: {:?}",
+                String::from_utf8_lossy(&prefix)
+            )));
+        }
+    }
+    if old == next {
+        return Ok(());
+    }
+    let _refs = crate::refs::LockedHead::acquire(repo, &before, None)?;
+    lock.publish(&old, &next)
+}
+
 pub fn rm(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     use crate::workspace::{Movement, Workspace};
     let ws = Workspace::begin(repo)?;
-    let head = snapshot::head(repo)?;
+    let head = snapshot::from_tip(repo, ws.head.id)?;
     let mut next = ws.index.clone();
     let mut remove = index::Snapshot::new();
     for input in inputs {

@@ -10,7 +10,7 @@ In the practice directory, `note` contains `C` after the merge. Stage a new vers
 
 ```sh
 printf 'D\n' > note
-cogit add note
+cogit pick note
 rm note
 cogit status
 cogit restore note
@@ -32,6 +32,6 @@ If the file exists and differs from the index, `restore` refuses to overwrite it
 
 A blob ID covers contents, not the executable bit. CoGit also restores the indexed file mode. It stores the approved preimage as a blob for interrupted-operation recovery, so do not use this workflow for sensitive data.
 
-If you already staged the deletion with `rm` or `add`, the path is no longer in the index. `restore` cannot recover it from HEAD. Inspect `cogit ls-tree HEAD` and the corresponding blob with `cogit cat-file -p <id>` before deciding what to put back.
+If you picked a deletion with `rm` or `pick`, the path is no longer in the index. For a previously saved file, `cogit unpick note` restores its index entry from HEAD. The file is still missing on disk until you run `cogit restore note`.
 
 [Restore implementation](../src/workspace.rs) · [Guarded restore tests](../tests/branches.rs)
