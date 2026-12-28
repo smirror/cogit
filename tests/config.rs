@@ -23,6 +23,63 @@ fn setup() -> Sandbox {
 }
 
 #[test]
+fn isolated_global_identity_is_independent_and_has_lowest_priority() {
+    let s = Sandbox::new();
+    let home = s.work.parent().unwrap().join("home");
+    let git = home.join(".gitconfig");
+    let original = b"[user]\nname = Git Only\nemail = git@example.com\n";
+    fs::write(&git, original).unwrap();
+    success(
+        s.cogit()
+            .args(["config", "--global", "user.name", "Global"]),
+    );
+    success(
+        s.cogit()
+            .args(["config", "--global", "user.email", "global@example.org"]),
+    );
+    assert_eq!(
+        success(s.cogit().args(["config", "--global", "--list"])),
+        b"user.name=Global\nuser.email=global@example.org\n"
+    );
+    success(s.cogit().arg("init"));
+    assert!(success(s.cogit().args(["config", "--list"])).is_empty());
+    fs::write(s.work.join("a"), "1").unwrap();
+    success(s.cogit().args(["track", "a"]));
+    success(local(s.cogit()).args(["save", "first"]));
+    let ident = || success(s.git().args(["log", "-1", "--format=%an %ae %cn %ce"]));
+    assert_eq!(
+        ident(),
+        b"Global global@example.org Global global@example.org\n"
+    );
+    success(s.cogit().args(["config", "user.name", "Local"]));
+    fs::write(s.work.join("a"), "2").unwrap();
+    success(
+        local(s.cogit())
+            .env("GIT_AUTHOR_NAME", "Env")
+            .env("GIT_COMMITTER_EMAIL", "env@example.com")
+            .args(["save", "second"]),
+    );
+    assert_eq!(ident(), b"Env global@example.org Local env@example.com\n");
+    success(
+        s.cogit()
+            .args(["config", "--global", "--unset", "user.email"]),
+    );
+    fs::write(s.work.join("a"), "3").unwrap();
+    failure(local(s.cogit()).args(["save", "missing"]));
+    let config = home.join(".cogitconfig");
+    let before = fs::read(&config).unwrap();
+    fs::write(home.join(".cogitconfig.lock"), "busy").unwrap();
+    failure(s.cogit().args(["config", "--global", "user.name", "other"]));
+    assert_eq!(fs::read(&config).unwrap(), before);
+    fs::remove_file(home.join(".cogitconfig.lock")).unwrap();
+    fs::remove_file(&config).unwrap();
+    symlink(&git, &config).unwrap();
+    failure(s.cogit().args(["config", "--global", "user.name", "other"]));
+    failure(s.cogit().args(["config", "--global", "--list"]));
+    assert_eq!(fs::read(git).unwrap(), original);
+}
+
+#[test]
 fn local_identity_matches_git_and_environment_overrides_individual_fields() {
     let s = setup();
     let work = &s.work;
@@ -143,7 +200,7 @@ fn invalid_or_unsafe_updates_leave_local_config_and_other_locks_alone() {
         s.cogit()
             .args(["config", "--unset", "user.name", "ignored"]),
     );
-    failure(
+    success(
         s.cogit()
             .args(["config", "--global", "user.name", "outside"]),
     );

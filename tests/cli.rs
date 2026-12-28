@@ -4,6 +4,30 @@ use common::{failure, success, success_with_input, Sandbox};
 use std::fs;
 
 #[test]
+fn grouped_help_and_completion_scripts_work_without_a_repository() {
+    let s = Sandbox::new();
+    let help = String::from_utf8(success(s.cogit().arg("--help"))).unwrap();
+    let (daily, rest) = help.split_once("Learning Git storage:").unwrap();
+    let (learning, maintenance) = rest.split_once("Maintenance:").unwrap();
+    assert!(
+        daily.contains("Daily work:") && daily.contains("shelve") && !daily.contains("hash-object")
+    );
+    assert!(
+        learning.contains("hash-object")
+            && maintenance.contains("check")
+            && maintenance.contains("recover")
+    );
+    for shell in ["bash", "zsh"] {
+        let out = String::from_utf8(success(s.cogit().args(["completions", shell]))).unwrap();
+        assert!(out.contains("_cogit") && out.contains("unshelve") && out.contains("--preview"));
+    }
+    failure(s.cogit().args(["completions", "unknown"]));
+    let err = s.cogit().args(["undo"]).output().unwrap();
+    assert!(!err.status.success() && String::from_utf8_lossy(&err.stderr).contains("init"));
+    assert_eq!(std::fs::read_dir(&s.work).unwrap().count(), 0);
+}
+
+#[test]
 fn help_and_invalid_commands_do_not_modify_the_work_tree() {
     let s = Sandbox::new();
     for arg in ["help", "--help", "-h"] {

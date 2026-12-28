@@ -71,7 +71,7 @@ fn identity(role: &str, now: u64, config: &UserConfig) -> io::Result<Signature> 
         let variable = format!("GIT_{role}_{}", field.to_ascii_uppercase());
         match env::var(&variable) {
             Ok(value) => Ok(value),
-            Err(env::VarError::NotPresent) => config.get(key).map(str::to_owned).ok_or_else(|| input(format!(
+            Err(env::VarError::NotPresent) => config.identity_field(key)?.ok_or_else(|| input(format!(
                 "run 'cogit config user.{field} <value>' or set {variable}; see 'cogit commit --help' for identity setup"
             ))),
             Err(env::VarError::NotUnicode(_)) => Err(input(format!("{variable} must be UTF-8"))),

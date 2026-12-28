@@ -1,6 +1,6 @@
 mod cmd;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use cogit::object::id::ObjectId;
 use cogit::repository::Repository;
 use std::io::{self, Write};
@@ -50,13 +50,21 @@ impl SaveArgs {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+}
+
 #[derive(Subcommand)]
 enum Command {
+    /// Print a completion script for Bash or Zsh; never edit shell files.
+    Completions { shell: Shell },
     /// Initialize or repair .cogit in the current directory.
     Init,
-    /// Read or set user.name and user.email for this repository.
+    /// Read or set your identity here or with --global.
     #[command(
-        after_help = "Examples:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\n  cogit config user.name\n  cogit config --list\n  cogit config --unset user.email\n\nSettings live in .cogit/config. Git identity environment variables override them."
+        after_help = "Examples:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\n  cogit config user.name\n  cogit config --list\n  cogit config --unset user.email\n\nUse 'cogit config --global user.name NAME' outside a repository.\nIdentity precedence per field: Git environment variables, .cogit/config, $HOME/.cogitconfig."
     )]
     Config(cmd::config::ConfigArgs),
     /// Start tracking files. Save reads their contents later.
@@ -288,6 +296,15 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
         Command::Config(args) => cmd::config::run(args),
+        Command::Completions { shell } => {
+            let mut out = Vec::new();
+            let generator = match shell {
+                Shell::Bash => clap_complete::Shell::Bash,
+                Shell::Zsh => clap_complete::Shell::Zsh,
+            };
+            clap_complete::generate(generator, &mut Cli::command(), "cogit", &mut out);
+            Ok(out)
+        }
         Command::Track(Paths { paths, .. }) => {
             cogit::stage::track(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
@@ -453,8 +470,34 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
     }
 }
 
+fn grouped_help(cli: &clap::Command) -> String {
+    use std::fmt::Write as _;
+    let mut groups = [String::new(), String::new(), String::new()];
+    for sub in cli.get_subcommands().filter(|c| !c.is_hide_set()) {
+        let name = sub.get_name();
+        let group = match name {
+            "write-tree" | "ls-files" | "hash-object" | "cat-file" | "rev-parse"
+            | "commit-tree" | "ls-tree" | "mktree" => 1,
+            "check" | "recover" | "update-ref" | "completions" => 2,
+            _ => 0,
+        };
+        let out = &mut groups[group];
+        write!(out, "  {name:13}{}", sub.get_about().unwrap()).unwrap();
+        for alias in sub.get_visible_aliases() {
+            write!(out, " [alias: {alias}]").unwrap();
+        }
+        out.push('\n');
+    }
+    let [daily, learning, maintenance] = groups;
+    format!("{}\n\nUsage: cogit [COMMAND]\n\nDaily work:\n{daily}\nLearning Git storage:\n{learning}\nMaintenance:\n{maintenance}\nHelp: cogit help <command> | -h, --help | -V, --version\n\n{}\n",cli.get_about().unwrap(),cli.get_after_help().unwrap())
+}
+
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let cli = Cli::command();
+    let help = grouped_help(&cli);
+    let mut matches = cli.override_help(help).get_matches();
+    let args = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.exit());
+    let result = match args.command {
         Some(command) => run(command),
         None => cmd::daily::status(true),
     };
@@ -462,6 +505,9 @@ fn main() -> ExitCode {
         Ok(output) => output,
         Err(error) => {
             eprintln!("cogit: {error}");
+            if error.kind() == io::ErrorKind::NotFound {
+                eprintln!("Check the path or revision and run 'cogit --help' for usage.");
+            }
             return ExitCode::FAILURE;
         }
     };
