@@ -69,11 +69,9 @@ impl Tree {
         let mut names = HashSet::new();
         for entry in &entries {
             let name = &entry.name;
-            if matches!(name.as_slice(), b"" | b"." | b"..")
-                || name.contains(&0)
+            if name.contains(&0)
                 || name.contains(&b'/')
-                || name.eq_ignore_ascii_case(b".git")
-                || name.eq_ignore_ascii_case(b".cogit")
+                || crate::repository::reserved_component(name)
             {
                 return Err(invalid("invalid or reserved tree entry name"));
             }

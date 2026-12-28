@@ -120,7 +120,14 @@ fn unsafe_native_tree_does_not_escape_or_start_a_checkout() {
     let s = setup();
     let before = state(&s);
     let blob = success(s.git().args(["rev-parse", "HEAD:a"]));
-    for name in ["../escape", ".cogit", ".git", "/absolute"] {
+    for name in [
+        "../escape",
+        ".cogit",
+        ".git",
+        "/absolute",
+        ".co\u{200d}git",
+        ".Gi\u{feff}T",
+    ] {
         let mut bytes = format!("100644 {name}\0").into_bytes();
         bytes.extend(hex::decode(&blob[..40]).unwrap());
         let tree = success_with_input(

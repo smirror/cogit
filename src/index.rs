@@ -23,11 +23,7 @@ pub(crate) fn invalid(msg: impl Into<String>) -> io::Error {
 
 pub fn validate_path(path: &[u8]) -> io::Result<()> {
     for part in path.split(|&b| b == b'/') {
-        if matches!(part, b"" | b"." | b"..")
-            || part.contains(&0)
-            || part.eq_ignore_ascii_case(b".git")
-            || part.eq_ignore_ascii_case(b".cogit")
-        {
+        if part.contains(&0) || crate::repository::reserved_component(part) {
             return Err(invalid(format!(
                 "unsafe repository path: {:?}",
                 String::from_utf8_lossy(path)

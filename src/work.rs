@@ -155,10 +155,7 @@ fn walk(dir: File, prefix: &[u8], depth: usize, names: &mut BTreeSet<Vec<u8>>) -
     for item in Dir::read_from(&dir)? {
         let item = item?;
         let name = item.file_name().to_bytes();
-        if matches!(name, b"." | b"..")
-            || name.eq_ignore_ascii_case(b".git")
-            || name.eq_ignore_ascii_case(b".cogit")
-        {
+        if crate::repository::reserved_component(name) {
             continue;
         }
         let mut path = prefix.to_vec();

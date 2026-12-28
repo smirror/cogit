@@ -89,7 +89,7 @@ impl Repository {
         let root = directory(work_tree.as_ref())?;
         if root.iter().any(|part| {
             let name = part.as_encoded_bytes();
-            name.eq_ignore_ascii_case(b".git") || name.eq_ignore_ascii_case(b".cogit")
+            reserved_component(name)
         }) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -176,6 +176,24 @@ fn check_format(path: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Some macOS filesystems ignore these Unicode characters when matching names.
+/// Apply the same conservative metadata boundary to portable trees and indexes.
+pub(crate) fn reserved_component(name: &[u8]) -> bool {
+    let reserved = |s: &[u8]| {
+        matches!(s, b"" | b"." | b"..")
+            || s.eq_ignore_ascii_case(b".git")
+            || s.eq_ignore_ascii_case(b".cogit")
+    };
+    if name.is_ascii() {
+        return reserved(name);
+    }
+    let Ok(text) = std::str::from_utf8(name) else {
+        return false;
+    };
+    let visible:String=text.chars().filter(|ch| !matches!(ch, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')).collect();
+    reserved(visible.as_bytes())
 }
 
 fn directory(path: &Path) -> io::Result<PathBuf> {
