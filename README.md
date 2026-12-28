@@ -6,6 +6,12 @@ CoGit stores its metadata in **`.cogit`**, not `.git`. It still writes real file
 
 [Feature guides](docs/README.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap](https://github.com/smirror/cogit/issues/30)
 
+## Project status
+
+CoGit is in maintenance mode. The [educational roadmap](https://github.com/smirror/cogit/issues/30) is complete. Maintenance focuses on data safety, Git compatibility within the [documented scope](#compatibility), dependency updates, and corrections to the guides and examples.
+
+If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
+
 ## Quick start
 
 Install [rustup](https://rustup.rs/) and Git on macOS or Linux. Run each example from the root of the CoGit source checkout in Bash. Each builds the CLI, works in a temporary directory, and removes that directory on exit.
