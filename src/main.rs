@@ -123,6 +123,12 @@ enum Command {
         expect: Option<ObjectId>,
         path: PathBuf,
     },
+    /// Validate HEAD, refs, the index and reachable loose objects without writing.
+    Check {
+        /// Also validate all loose objects and report unreferenced ones.
+        #[arg(long)]
+        full: bool,
+    },
     /// Recover files and index after an interrupted worktree operation.
     Recover,
     /// Remove unchanged tracked files from disk and the next save.
@@ -294,6 +300,7 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             )?;
             Ok(Vec::new())
         }
+        Command::Check { full } => cmd::check::check(full),
         Command::Recover => {
             let result = cogit::workspace::recover(&Repository::discover(".")?)?;
             Ok(format!("{result}\n").into_bytes())

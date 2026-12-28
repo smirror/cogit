@@ -37,14 +37,16 @@ pub fn create(repo: &Repository, name: &str) -> io::Result<()> {
     repo.update_resolved(&branch, head)
 }
 
-pub fn list(repo: &Repository) -> io::Result<String> {
+pub fn loose_refs(repo: &Repository, namespace: &str) -> io::Result<Vec<String>> {
+    if !matches!(namespace, "refs" | "refs/heads" | "refs/tags") {
+        return Err(invalid("unknown ref namespace"));
+    }
     match fs::symlink_metadata(repo.git_dir().join("packed-refs")) {
-        Ok(_) => return Err(invalid("cannot list all branches: packed-refs unsupported")),
+        Ok(_) => return Err(invalid("cannot list loose refs: packed-refs unsupported")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    let head = repo.resolve_ref("HEAD")?;
-    let mut pending = vec![String::from("refs/heads")];
+    let mut pending = vec![String::from(namespace)];
     let mut names = Vec::new();
     while let Some(dir) = pending.pop() {
         let path = repo.git_dir().join(&dir);
@@ -70,8 +72,13 @@ pub fn list(repo: &Repository) -> io::Result<String> {
         }
     }
     names.sort();
+    Ok(names)
+}
+
+pub fn list(repo: &Repository) -> io::Result<String> {
+    let head = repo.resolve_ref("HEAD")?;
     let mut out = String::new();
-    for name in names {
+    for name in loose_refs(repo, "refs/heads")? {
         out.push_str(if name == head.target() { "* " } else { "  " });
         out.push_str(&name[HEADS.len()..]);
         out.push('\n');
