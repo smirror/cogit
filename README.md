@@ -1,6 +1,6 @@
 # CoGit
 
-Rust で Git の内部構造を学ぶための小さな VCS です。ファイルの内容がオブジェクトになり、index を経てコミットに記録される仕組みを実装し、本家 Git と照合します。[ロードマップ #30](https://github.com/smirror/cogit/issues/30) のうち、現在は Repository 初期化、バイナリ Blob の loose object 保存・読出し、基本的な `hash-object` / `cat-file` に対応しています。
+Rust で Git の内部構造を学ぶための小さな VCS です。ファイルの内容がオブジェクトになり、index を経てコミットに記録される仕組みを実装し、本家 Git と照合します。[ロードマップ #30](https://github.com/smirror/cogit/issues/30) の E2 まで対応しています。Blob（ファイル内容）、Tree（ディレクトリの一覧）、Commit（履歴の一点）を順に作り、ブランチがどの Commit を指すかを確認できます。index を使う `add` と `commit` は次の E3 です。
 
 ## 試す
 
@@ -16,33 +16,61 @@ cargo build --locked
   cd "$sandbox"
   "$cogit" --help
   "$cogit" init
-  git --git-dir="$sandbox/.cogit" --work-tree="$sandbox" symbolic-ref HEAD  # refs/heads/main
+  native() { git --git-dir="$sandbox/.cogit" --work-tree="$sandbox" "$@"; }
+  native symbolic-ref HEAD  # refs/heads/main
   printf 'hello\n' > hello.txt
   oid=$("$cogit" hash-object -w hello.txt)
   "$cogit" cat-file -t "$oid"  # blob
   "$cogit" cat-file -s "$oid"  # 6
   "$cogit" cat-file -p "$oid"  # hello
+
+  tree=$(printf '100644 blob %s\thello.txt\n' "$oid" | "$cogit" mktree)
+  "$cogit" ls-tree "$tree"  # 100644 blob <oid>  hello.txt
+  export GIT_AUTHOR_NAME='CoGit Demo' GIT_AUTHOR_EMAIL='demo@example.com'
+  export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+  export GIT_AUTHOR_DATE='@1700000000 +0530' GIT_COMMITTER_DATE='@1700000060 -0330'
+  first=$("$cogit" commit-tree "$tree" -m 'first')
+  test "$first" = "$(native commit-tree "$tree" -m 'first')"
+  "$cogit" update-ref HEAD "$first" 0000000000000000000000000000000000000000
+  second=$("$cogit" commit-tree "$tree" -p "$first" -m 'same files, new commit')
+  "$cogit" update-ref HEAD "$second" "$first"
+  test "$("$cogit" rev-parse main)" = "$(native rev-parse HEAD)"
+  "$cogit" log --oneline  # second の ID と件名、続いて first
+  native log --format='%H %s' HEAD
 )
 ```
+
+`commit-tree` は指定した Tree から Commit を作るだけで、ブランチは動きません。上の例では同じ Tree を使い、親とメッセージだけを変えています。`update-ref HEAD` が成功して初めて `main` が新しい Commit を指します。作業ファイルの追加・削除や復元は行いません。
+
+## コマンドと保存形式
 
 - `init` は現在のディレクトリに `.cogit` を作ります。`HEAD` は `refs/heads/main` を指しますが、最初のコミットまではブランチの実体はありません。`config` にリポジトリ設定、`info/exclude` にローカルの除外パターンを置きます。再実行では不足した項目だけを作り、既存のファイルは上書きしません。
 - `Repository::discover` は指定したディレクトリから親へ `.cogit` を探します。見つからない場合や内側のリポジトリが不完全な場合はエラーです。`.git` は管理先に使いません。
 - `hash-object <file>`（短い別名: `hash`）は同じ処理でバイナリをそのまま読み、`blob <バイト数>\0`（`\0` は NUL 1 バイト）と内容から SHA-1 ObjectId を計算します。既定では初期化不要で、object を保存しません。`hash-object -w <file>` は `.cogit` のある repository を探索して zlib 圧縮した loose object を保存します。同じ ID の破損 object を上書きしません。in-memory object store の上限は 128 MiB で、それを超える Blob は保存・読出し時に拒否します。
-- `cat-file`（短い別名: `cat`）の `-t <oid>` は object type、`-s` は非圧縮サイズ、`-p` は Blob の内容を表示します。`-p` はバイト列をそのまま出力し、改行や UTF-8 変換を加えません。現在は Blob 以外の表示には対応していません。
+- `cat-file`（短い別名: `cat`）の `-t <oid>` は object type、`-s` は非圧縮サイズ、`-p` は Blob と Commit の内容を改行の追加や UTF-8 変換なしで出力します。Tree の `-p` は `ls-tree` と同じ一覧です。`-s` は一覧の文字数ではなくオブジェクト本体のバイト数です。
+- `mktree` は標準入力の `mode type oid<TAB>name` を読み、参照先の型を確認して Git 順で保存します。`ls-tree`（`ls`）は Tree または Commit の直下を表示します。特殊文字や非 UTF-8 名を往復させるには `ls-tree -z <oid> | ... mktree -z` のように両方で `-z` を指定します。通常表示の引用符付きファイル名は `mktree` の入力には使えません。
+- `commit-tree <tree-oid> [-p <parent-oid>]... [-m <message>]...` は親を指定順に記録します。`-m` なしでは標準入力を末尾改行も含めてそのまま記録します。作者・コミッターの名前とメールは上の4つの環境変数が必須です。日時は `@秒 ±HHMM` または RFC 3339 を使え、省略時は現在時刻を UTC で記録します。複数親の記録はできますが、変更を統合する `merge` は行いません。
+- `rev-parse`（`rev`）、`cat-file`、`ls-tree`、`log` は完全な40桁の ID、`HEAD`、ローカルブランチ名、`refs/` から始まる参照を受け付けます。省略 ID や `HEAD~1` などの式は未対応です。
+- `update-ref <HEAD または refs/...> <新ID> <旧ID>` は旧 ID が一致した場合だけ更新します。新規作成時だけ旧 ID にゼロ40桁を使います。symbolic HEAD は参照先を、detached HEAD は HEAD 自体を更新します。競合時は `rev-parse` と `log` で先に更新された内容を確認してください。
+- `log [起点]`（`history`）は既定で `HEAD` から親を記録順に幅優先でたどります。共通祖先は一度だけ表示し、日時順や本家 Git の既定順とは限りません。`--oneline` は完全な ID とメッセージの先頭行だけを表示します。親の欠損や破損を履歴の終端とは扱いません。
 - `help`、`-h`、`--help` で使い方を表示します。helpには現時点で実装済みのコマンドだけを表示し、今後の予定はロードマップ #30 に記載します。引数不足、未実装・未知のコマンド、入出力の失敗は標準エラーに出力し、非 0 で終了します。
 
 ## 互換性の範囲
 
-| 項目 | 現在（E1） | 学習版の予定・対象外 |
+| 項目 | 現在（E2） | 学習版の予定・対象外 |
 |---|---|---|
 | OS・ファイル名 | macOS / Linux。パスは OS の表現のまま扱い、Linux では非 UTF-8 名もテスト対象 | Windows は対象外 |
 | ファイル内容 | 任意のバイト列を扱う Blob | filters・LFS は対象外 |
-| 実行権限・symlink | `core.filemode = true`。ハッシュには権限を含めない。入力ファイル自体や初期化する管理項目が symlink なら拒否 | 実行ビットの記録は E2 以降。symlink・submodule の記録は対象外 |
-| オブジェクト | SHA-1、Blob、zlib loose object の保存・読出し | SHA-256・pack・GC は対象外 |
-| 履歴 | `HEAD`、`refs/heads/`、`refs/tags/` の初期化 | E2 で Tree・Commit・loose refs。packed refs・署名は対象外 |
+| 実行権限・symlink | Tree に `100644`、`100755`、ディレクトリ `40000` を記録。Blob の ID は権限に依存しない | symlink・submodule・予約名 `.git`／`.cogit` は拒否 |
+| オブジェクト | SHA-1、Blob・Tree・Commit、zlib loose object。各本体の上限は 128 MiB | SHA-256・pack・GC は対象外 |
+| 履歴 | loose refs、symbolic／unborn／detached HEAD、複数親、分単位の時差、複数行メッセージ | packed refs・reflog・署名などの追加ヘッダー・非 UTF-8 のヘッダー・NUL 入りメッセージは未対応 |
 | index・作業ツリー | 未実装 | E3 で index v2 の基本部分、E4 で切替・復元。ネットワーク転送は対象外 |
 
-`src/object/commit.rs` はビルド対象外の草稿で、hash計算器と ID の区別、分単位の時差、複数行メッセージの処理が未解決のため E2 で置き換えます。
+### 壊れたデータと競合をどう扱うか
+
+`src/object/store.rs` は圧縮ストリームの終端と余剰データ、展開した生バイトの ID、型とサイズを確認します。`src/object/tree.rs` は名前の直後に NUL と20バイトの ID を置き、ディレクトリ名の末尾に `/` があるものとして比較します。`src/object/commit.rs` は最初の空行でヘッダーとメッセージを分離し、未対応ヘッダーを黙って消さずに拒否します。
+
+`src/refs.rs` は参照名の逸脱・循環・ファイルシステムの symlink を拒否します。更新時は参照経路をロックして旧 ID と経路を再確認し、完成したロックファイルを rename で公開します。loose ref や object が見つからず packed-refs や pack が存在するときは、未対応形式として報告します。
 
 ## 開発・検証
 
@@ -54,7 +82,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 ```
 
-`tests/common/mod.rs` はテストごとに作業ツリーと HOME を分離し、Git の外部設定を引き継がず、作者・コミッターと日時を固定します。`tests/cli.rs` と `tests/object_store.rs` では native Git と Blob の OID・保存・読出しを比較し、破損 object や失敗時の既存データ保護も検査します。
+`tests/common/mod.rs` はテストごとに作業ツリーと HOME を分離し、Git の外部設定を引き継がず、作者・コミッターと日時を固定します。`tests/cli.rs` と `tests/object_store.rs` では Blob と破損データ保護を、`tests/tree.rs` と `tests/commit.rs` では独立した保存先で本家 Git と OID・内容を照合します。`tests/refs.rs` と `tests/history.rs` は競合更新・複数親の履歴・未対応形式の扱いを検査します。
 
 ## 参考資料
 
