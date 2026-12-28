@@ -4,6 +4,10 @@
 
 `cogit restore <path>` copies one file **from the index to the worktree**. It does not move HEAD, unstage a change, or remove untracked files. This is different from [recovering an interrupted operation](recovery.md).
 
+If `.cogit/index` itself is missing and HEAD has saved files, stop. Restore the
+complete index from a verified backup before any working-copy update. A
+single-file restore cannot reconstruct the other registrations or picks.
+
 ## Recover a missing file
 
 In the practice directory, `note` contains `C` after the merge. Stage a new version, then simulate losing the file. Run this example only in the disposable directory from the [setup](README.md#set-up-a-practice-directory).

@@ -35,7 +35,9 @@ force delete. Rename and delete use exact names and respect ref locks.
 `cogit tag baseline` names HEAD; `cogit tag baseline main` instead names the
 current tip of main. Tags are lightweight refs to commits, not branches: saving
 does not move them. `cogit tag` lists names and `cogit tag -d baseline` removes
-the name, not the object. Choose unused short names. If Git created an ambiguous
+the name, not the object. Deletion is limited to lightweight tags pointing to
+commits: cogit cannot undo the removal of a Git tag pointing to a blob, tree
+or annotated tag object. Choose unused short names. If Git created an ambiguous
 branch/tag pair, use `refs/heads/...` or `refs/tags/...` to read it.
 
 A failed preflight leaves HEAD, the index, and worktree files unchanged. A later I/O failure is different: a multi-file update is not atomic. If cogit reports an unfinished update, follow [recovery](recovery.md) rather than starting another switch.
