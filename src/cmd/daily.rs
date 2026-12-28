@@ -194,7 +194,7 @@ fn describe(out: &mut Vec<u8>, kind: u8, path: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn diff(cached: bool, name_status: bool) -> io::Result<Vec<u8>> {
+pub fn diff(cached: bool, name_status: bool, revision: Option<&str>) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let index = index::read(&repo)?;
     let head = snapshot::head(&repo)?;
@@ -205,7 +205,9 @@ pub fn diff(cached: bool, name_status: bool) -> io::Result<Vec<u8>> {
         )
     } else {
         let current = work::tracked(&repo, &index, &work::paths(&repo)?)?;
-        let old = if stage::has_picks(&head, &index) {
+        let old = if let Some(rev) = revision {
+            snapshot::from_commit(&repo, repo.revision(rev)?.0)?
+        } else if stage::has_picks(&head, &index) {
             index
         } else {
             head

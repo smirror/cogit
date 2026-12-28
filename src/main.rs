@@ -100,7 +100,26 @@ enum Command {
     #[command(hide = true, after_help = SAVE_HELP)]
     Commit(SaveArgs),
     /// List local branches, or create one at HEAD without switching.
-    Branch { name: Option<String> },
+    Branch {
+        #[arg(required_if_eq("delete", "true"), conflicts_with = "rename")]
+        name: Option<String>,
+        /// Delete a branch merged into HEAD.
+        #[arg(short = 'd', long)]
+        delete: bool,
+        /// Rename a branch, including the current one.
+        #[arg(short='m',long,num_args=2,value_names=["OLD","NEW"], conflicts_with="delete")]
+        rename: Vec<String>,
+    },
+    /// List lightweight tags or name a commit (default: HEAD).
+    Tag {
+        #[arg(required_if_eq("delete", "true"))]
+        name: Option<String>,
+        #[arg(conflicts_with = "delete")]
+        revision: Option<String>,
+        /// Delete a tag without deleting its commit.
+        #[arg(short = 'd', long)]
+        delete: bool,
+    },
     /// Fast-forward or merge independent path changes from a local branch.
     Merge { name: String },
     /// Switch to a branch, creating it at the current commit if missing.
@@ -141,6 +160,9 @@ enum Command {
     Status,
     /// Compare tracked files with the last save.
     Diff {
+        /// Compare this revision to tracked working files.
+        #[arg(conflicts_with = "cached")]
+        revision: Option<String>,
         #[arg(long, alias = "staged", hide = true)]
         cached: bool,
         #[arg(long)]
@@ -161,6 +183,9 @@ enum Command {
         /// Print only the full ID and first message line.
         #[arg(long)]
         oneline: bool,
+        /// Draw parent edges and mark shared history.
+        #[arg(long)]
+        graph: bool,
     },
     /// Store a tree made only from the index and print its ID.
     WriteTree,
@@ -264,11 +289,36 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::stage::unpick(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
-        Command::Branch { name } => {
+        Command::Tag {
+            name,
+            revision,
+            delete,
+        } => {
             let repo = Repository::discover(".")?;
+            if let Some(name) = name {
+                cogit::branch::tag(&repo, &name, revision.as_deref(), delete)?;
+                Ok(Vec::new())
+            } else {
+                Ok(cogit::branch::tags(&repo)?.into_bytes())
+            }
+        }
+        Command::Branch {
+            name,
+            delete,
+            rename,
+        } => {
+            let repo = Repository::discover(".")?;
+            if let [old, new] = rename.as_slice() {
+                cogit::branch::edit(&repo, old, Some(new))?;
+                return Ok(Vec::new());
+            }
             match name {
                 Some(name) => {
-                    cogit::branch::create(&repo, &name)?;
+                    if delete {
+                        cogit::branch::edit(&repo, &name, None)?;
+                    } else {
+                        cogit::branch::create(&repo, &name)?;
+                    }
                     Ok(Vec::new())
                 }
                 None => Ok(cogit::branch::list(&repo)?.into_bytes()),
@@ -321,7 +371,8 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         Command::Diff {
             cached,
             name_status,
-        } => cmd::daily::diff(cached, name_status),
+            revision,
+        } => cmd::daily::diff(cached, name_status, revision.as_deref()),
         Command::WriteTree => {
             let repo = Repository::discover(".")?;
             let id = cogit::snapshot::write_tree(&repo, &cogit::index::read(&repo)?)?;
@@ -331,7 +382,11 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             let entries = cogit::index::read(&Repository::discover(".")?)?;
             cogit::index::listing(&entries, stage, nul)
         }
-        Command::Log { revision, oneline } => cmd::log::log(&revision, oneline),
+        Command::Log {
+            revision,
+            oneline,
+            graph,
+        } => cmd::log::log(&revision, oneline, graph),
         Command::RevParse { revision } => {
             let (id, _) = Repository::discover(".")?.revision(&revision)?;
             Ok(format!("{id}\n").into_bytes())
