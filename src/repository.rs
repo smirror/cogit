@@ -68,6 +68,14 @@ impl Repository {
                     format!("incomplete repository: {}", repo.git_dir.display()),
                 ));
             }
+            let config = repo.git_dir.join("config");
+            if !exists_as(&config, Metadata::is_file)? {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "missing .cogit/config; cannot determine repository format",
+                ));
+            }
+            check_format(&config)?;
             return Ok(repo);
         }
         Err(io::Error::new(
@@ -109,6 +117,8 @@ impl Repository {
             let path = repo.git_dir.join(name);
             if !exists_as(&path, Metadata::is_file)? {
                 files.push((path, contents));
+            } else if name == "config" {
+                check_format(&path)?;
             }
         }
         for dir in dirs {
@@ -119,6 +129,53 @@ impl Repository {
         }
         Ok((repo, status))
     }
+}
+
+/// Only Git's original (implicit or explicit v0) SHA-1 layout is supported.
+/// Reject extensions and config indirection rather than guessing their effect.
+/// This check also runs before `init` repairs a single entry.
+fn check_format(path: &Path) -> io::Result<()> {
+    let unsupported = || {
+        io::Error::new(ErrorKind::Unsupported,
+        "unsupported repository format or config; expected Git format 0 (SHA-1) without extensions or includes")
+    };
+    let config = fs::read_to_string(path)?;
+    for line in config.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.contains('\0') || line.ends_with('\\') {
+            return Err(unsupported());
+        }
+        if let Some(section) = line.strip_prefix('[') {
+            let (section, tail) = section.split_once(']').ok_or_else(unsupported)?;
+            let tail = tail.trim_start();
+            if !tail.is_empty() && !tail.starts_with(['#', ';']) {
+                return Err(unsupported());
+            }
+            let name = section.trim().split(['.', ' ', '\t']).next().unwrap();
+            if ["extensions", "include", "includeif"]
+                .iter()
+                .any(|s| name.eq_ignore_ascii_case(s))
+            {
+                return Err(unsupported());
+            }
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let key = key.trim();
+        if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+            return Err(unsupported());
+        }
+        if key.eq_ignore_ascii_case("repositoryformatversion") {
+            let value = value.split(['#', ';']).next().unwrap().trim();
+            if !matches!(value, "0" | "\"0\"") {
+                return Err(unsupported());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn directory(path: &Path) -> io::Result<PathBuf> {

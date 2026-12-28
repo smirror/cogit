@@ -45,7 +45,7 @@ cargo build --locked
 ## コマンドと保存形式
 
 - `init` は現在のディレクトリに `.cogit` を作ります。`HEAD` は `refs/heads/main` を指しますが、最初のコミットまではブランチの実体はありません。`config` にリポジトリ設定、`info/exclude` にローカルの除外パターンを置きます。再実行では不足した項目だけを作り、既存のファイルは上書きしません。
-- `Repository::discover` は指定したディレクトリから親へ `.cogit` を探します。見つからない場合や内側のリポジトリが不完全な場合はエラーです。`.git` は管理先に使いません。
+- `Repository::discover` は指定したディレクトリから親へ `.cogit` を探します。見つからない場合や内側のリポジトリが不完全な場合はエラーです。`.git` は管理先に使いません。既存の `.cogit/config` は探索時と `init` による修復前に確認します。対応するのは Git の形式 0（指定なしを含む、SHA-1）です。SHA-256、`extensions`、設定の外部読み込みや継続行など、形式を安全に判定できない設定は拒否します。
 - `hash-object <file>`（短い別名: `hash`）は同じ処理でバイナリをそのまま読み、`blob <バイト数>\0`（`\0` は NUL 1 バイト）と内容から SHA-1 ObjectId を計算します。既定では初期化不要で、object を保存しません。`hash-object -w <file>` は `.cogit` のある repository を探索して zlib 圧縮した loose object を保存します。同じ ID の破損 object を上書きしません。in-memory object store の上限は 128 MiB で、それを超える Blob は保存・読出し時に拒否します。
 - `cat-file`（短い別名: `cat`）の `-t <oid>` は object type、`-s` は非圧縮サイズ、`-p` は Blob と Commit の内容を改行の追加や UTF-8 変換なしで出力します。Tree の `-p` は `ls-tree` と同じ一覧です。`-s` は一覧の文字数ではなくオブジェクト本体のバイト数です。
 - `mktree` は標準入力の `mode type oid<TAB>name` を読み、参照先の型を確認して Git 順で保存します。`ls-tree`（`ls`）は Tree または Commit の直下を表示します。特殊文字や非 UTF-8 名を往復させるには `ls-tree -z <oid> | ... mktree -z` のように両方で `-z` を指定します。通常表示の引用符付きファイル名は `mktree` の入力には使えません。
