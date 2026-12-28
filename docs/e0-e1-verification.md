@@ -63,7 +63,7 @@ For each immutable commit below, `git diff-tree --no-commit-id --name-status -r`
 
 The implementation commits were tested before commit in the working session; the isolated snapshot runs above provide reproducible per-commit results. The `a475b06` commit contains only lock/toolchain/CI/ignore changes; its source tree was identical to the E0 tree already checked before `2a76682`.
 
-## Worktree status before this evidence document
+## Historical worktree status before the first evidence document
 
 ```text
 ## main...origin/main [ahead 7]
@@ -71,3 +71,30 @@ The implementation commits were tested before commit in the working session; the
 ```
 
 The `.pi/` files are goal-tooling state and were not staged or committed.
+
+## Audit addendum: final code and evidence commits
+
+The evidence-document commit `69201a0` changed exactly `A docs/e0-e1-verification.md`. Immediately after that commit, the observed status was:
+
+```text
+## main...origin/main [ahead 8]
+?? .pi/
+```
+
+The subsequent checksum-truncation commit `734b74c` changed exactly:
+
+```text
+M src/object/store.rs
+M tests/object_store.rs
+```
+
+Before committing `734b74c`, the exact required Cargo checks passed: `cargo fmt --all -- --check` (exit 0), `cargo clippy --locked --all-targets --all-features -- -D warnings` (exit 0), and `cargo test --locked --all-targets --all-features` (exit 0; CLI 8, object_store 9, repository 2; 19 integration tests total). The new parameterized case accepts the matching zlib member and rejects variants missing 1, 2, or all 4 Adler-32 checksum bytes. Existing tests separately cover appended bytes, mismatched identity, and unknown OIDs.
+
+After `734b74c` and before this audit addendum was written, observed status was:
+
+```text
+## main...origin/main [ahead 9]
+?? .pi/
+```
+
+`git diff-tree --no-commit-id --name-status -r` and `git status --short --branch` were used for these records. This addendum supersedes the earlier `0b7df1f` / ahead-7 status as the latest code/evidence state.
