@@ -195,7 +195,7 @@ cargo test --locked --all-targets --all-features
 python3 scripts/check_readme.py
 ```
 
-See the [test map and release evidence](docs/e3-e4.md) for Git interoperability checks and failure cases, and the [reading list](docs/README.md#further-reading) for Git format references and implementation tutorials.
+Use the [testing guide](docs/testing.md) to run a single suite or find the tests for a specific behavior. The [reading list](docs/README.md#further-reading) covers Git formats and implementation tutorials.
 
 ## License
 

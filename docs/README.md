@@ -2,7 +2,9 @@
 
 [Project overview](../README.md) · [Interrupted an update? Start here](recovery.md)
 
-Follow one file, `note`, from the working directory into a Git-compatible commit. Then make two branches change different files and inspect the resulting merge. The examples use the same shell and directory throughout. For a shorter exercise, use the [quick start](../README.md#quick-start). The [Git comparisons](../README.md#compare-with-git) clean up automatically.
+- **Use CoGit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md).
+- **Learn Git internals:** [Follow one file](#follow-the-file) from the working directory into a commit, then inspect a two-branch merge. Use a fresh practice directory for this sequence, separate from the tracking examples.
+- **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
 
 ## Set up a practice directory
 
@@ -20,7 +22,7 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | --- | --- | --- |
 | 1. [Repository](repository.md) and [identity](config.md) | Where do repository settings and my name go? | `init`, `config` |
 | 2. [Objects](objects.md) | How do bytes become a blob, then a named tree entry? | `hash-object`, `cat-file`, `mktree`, `ls-tree` |
-| 3. [Everyday tracking](tracking.md) and [Git index exercise](staging.md) | How does tracking a file differ from selecting a version? | `track`, `forget`, `rm`, `ls-files`, `write-tree` |
+| 3. [Git index](staging.md) | How does selecting a version differ from tracking a file? | `pick`, `ls-files`, `write-tree` |
 | 4. [Status and diff](status-diff.md) | Why can one file have two changes? | `cogit` (no arguments), `status`, `diff` |
 | 5. [Commits](commits.md) | Which version was saved? | `save`, `commit-tree` |
 | 6. [History and refs](history.md) | How does HEAD find a commit and its parents? | `log`, `rev-parse`, `update-ref` |
@@ -39,11 +41,6 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | Worktree | The actual files you edit | Your editor, `rm`, `switch`, `restore`, `merge` |
 
 Ordinarily `track` registers a path and `save` reads its current bytes. The index exercise uses the compatibility commands `pick` and `unpick` to show how Git can also select a specific version. `restore` copies a saved or explicitly picked version back to disk.
-
-## Verification
-
-- [Git interoperability, test map, and release results](e3-e4.md)
-- [Historical repository and blob checks](e0-e1-verification.md)
 
 ## Further reading
 
