@@ -177,6 +177,52 @@ impl<'a> Workspace<'a> {
     }
 }
 
+fn registration(
+    repo: &Repository,
+    mut entry: crate::index::Tracked,
+) -> io::Result<crate::index::Tracked> {
+    entry.id = repo
+        .objects()
+        .write_blob(&crate::object::blob::Blob::new(Vec::new()))?;
+    entry.intent = true;
+    Ok(entry)
+}
+
+pub fn move_file(
+    repo: &Repository,
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    let src = work::relative(repo, source)?;
+    let dst = work::relative(repo, destination)?;
+    work::validate_target(&dst)?;
+    let head = snapshot::from_tip(repo, ws.head.id)?;
+    let mut next = ws.index.clone();
+    let tracked = next
+        .remove(&src)
+        .ok_or_else(|| invalid("mv requires a tracked source file"))?;
+    if crate::stage::has_picks(&head, &ws.index) {
+        return Err(invalid("save or unpick existing picks before moving files"));
+    }
+    if ws.index.contains_key(&dst) || head.contains_key(&dst) || work::file(repo, &dst)?.is_some() {
+        return Err(invalid(
+            "destination already exists or is tracked; choose an unused path",
+        ));
+    }
+    let (entry, blob) = work::file(repo, &src)?.ok_or_else(|| invalid("source file is missing"))?;
+    repo.objects().write_blob(&blob)?;
+    let mut intent = registration(repo, tracked)?;
+    intent.mode = entry.mode;
+    next.insert(dst.clone(), intent);
+    ws.apply(
+        next,
+        Snapshot::from([(src, entry)]),
+        Snapshot::from([(dst, entry)]),
+        Movement::Stay,
+    )
+}
+
 /// Restore exactly one index path. Dirty content needs explicit approval of
 /// its current ID and is backed up as a blob for interrupted-operation recovery.
 pub fn restore(
@@ -184,12 +230,26 @@ pub fn restore(
     input: &std::path::Path,
     expected: Option<ObjectId>,
 ) -> io::Result<()> {
+    restore_from(repo, input, expected, None)
+}
+
+pub fn restore_from(
+    repo: &Repository,
+    input: &std::path::Path,
+    expected: Option<ObjectId>,
+    revision: Option<&str>,
+) -> io::Result<()> {
     let ws = Workspace::begin(repo)?;
     let path = work::relative(repo, input)?;
-    let target = *ws
-        .index
-        .get(&path)
-        .ok_or_else(|| invalid("restore requires a tracked index path"))?;
+    let indexed = ws.index.get(&path).copied();
+    let target = if let Some(rev) = revision {
+        let (id, _) = repo.revision(rev)?;
+        *snapshot::from_commit(repo, id)?
+            .get(&path)
+            .ok_or_else(|| invalid("file not found in that save"))?
+    } else {
+        indexed.ok_or_else(|| invalid("restore requires a tracked path or --from <revision>"))?
+    };
     if target.intent {
         return Err(invalid(
             "no saved version yet; use 'cogit forget <path>' to stop tracking",
@@ -198,14 +258,19 @@ pub fn restore(
     let mut from = Snapshot::new();
     match work::file(repo, &path)? {
         Some((actual, blob)) => {
+            if indexed.is_none() {
+                return Err(invalid(
+                    "untracked file in the way; move it aside before restoring",
+                ));
+            }
             if expected.is_some_and(|id| id != actual.id) {
                 return Err(invalid("file changed; review diff and check hash again"));
             }
             if actual == target {
                 return Ok(());
             }
-            if expected.is_none() {
-                return Err(invalid(format!("modified file; review diff and back it up, then use restore --expect {} <path>",actual.id)));
+            if expected.is_none() && indexed != Some(actual) {
+                return Err(invalid(format!("modified file; review diff and back it up, then retry restore with --expect {}",actual.id)));
             }
             repo.objects().write_blob(&blob)?;
             from.insert(path.clone(), actual);
@@ -213,7 +278,15 @@ pub fn restore(
         None if expected.is_some() => return Err(invalid("expected file is now missing")),
         None => (),
     }
-    let next = ws.index.clone();
+    let mut next = ws.index.clone();
+    if indexed.is_none() {
+        let head = snapshot::from_tip(repo, ws.head.id)?;
+        let item = match head.get(&path) {
+            Some(entry) => *entry,
+            None => registration(repo, target)?,
+        };
+        next.insert(path.clone(), item);
+    }
     ws.apply(next, from, Snapshot::from([(path, target)]), Movement::Stay)
 }
 

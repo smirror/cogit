@@ -108,8 +108,16 @@ enum Command {
         after_help = "Make a first save before creating a branch. Save edits to tracked files before changing branches."
     )]
     Switch { name: String },
-    /// Restore a tracked file. Never removes untracked files.
+    /// Move a tracked file to a new, unused path, preserving local edits.
+    Mv {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+    /// Restore one file from the index or an earlier save.
     Restore {
+        /// Read this version instead of the index.
+        #[arg(long)]
+        from: Option<String>,
         /// For edited files, approve the exact current blob ID after reviewing diff.
         #[arg(long)]
         expect: Option<ObjectId>,
@@ -270,8 +278,20 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             };
             Ok(format!("{action} {name}\n").into_bytes())
         }
-        Command::Restore { path, expect } => {
-            cogit::workspace::restore(&Repository::discover(".")?, &path, expect)?;
+        Command::Mv {
+            source,
+            destination,
+        } => {
+            cogit::workspace::move_file(&Repository::discover(".")?, &source, &destination)?;
+            Ok(Vec::new())
+        }
+        Command::Restore { path, expect, from } => {
+            cogit::workspace::restore_from(
+                &Repository::discover(".")?,
+                &path,
+                expect,
+                from.as_deref(),
+            )?;
             Ok(Vec::new())
         }
         Command::Recover => {
