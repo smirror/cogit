@@ -6,6 +6,8 @@ Start in the [empty practice directory](README.md#set-up-a-practice-directory). 
 
 ```sh
 cogit init
+cogit config user.name 'CoGit Demo'
+cogit config user.email demo@example.com
 cat .cogit/HEAD
 git --git-dir=.cogit symbolic-ref HEAD
 cogit status
@@ -20,7 +22,7 @@ The file reads `ref: refs/heads/main`. Git prints `refs/heads/main`. The name ex
 | `HEAD` | Current branch name or a detached commit ID |
 | `refs/heads/` | Local branch tips, starting with `main` after the first commit |
 | `objects/` | Loose blobs, trees, and commits |
-| `config` | Repository format and local settings |
+| `config` | Repository format and [local commit identity](config.md) |
 | `info/exclude` | Local [ignore patterns](staging.md#ignore-rules) |
 
 The [index](staging.md) is written when you stage a change. Running `init` again fills in missing entries without overwriting existing files. It is not a reset or a way to discard history.

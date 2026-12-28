@@ -29,12 +29,7 @@ pub fn commit(message: String) -> io::Result<Vec<u8>> {
         ));
     }
     let tree = snapshot::write_tree(&repo, &entries)?;
-    let id = commit_tree::create(
-        &repo.objects(),
-        tree,
-        before.id.into_iter().collect(),
-        vec![message],
-    )?;
+    let id = commit_tree::create(&repo, tree, before.id.into_iter().collect(), vec![message])?;
     if index::read(&repo)? != entries {
         return Err(io::Error::other("index changed during commit; retry"));
     }

@@ -68,20 +68,25 @@ impl Repository {
                     format!("incomplete repository: {}", repo.git_dir.display()),
                 ));
             }
-            let config = repo.git_dir.join("config");
-            if !exists_as(&config, Metadata::is_file)? {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidData,
-                    "missing .cogit/config; cannot determine repository format",
-                ));
-            }
-            check_format(&config)?;
+            repo.config_text()?;
             return Ok(repo);
         }
         Err(io::Error::new(
             ErrorKind::NotFound,
             format!("no .cogit repository found from {}", start.display()),
         ))
+    }
+
+    /// Read local settings only after checking the file type and repository format.
+    pub fn config_text(&self) -> io::Result<String> {
+        let path = self.git_dir.join("config");
+        if !exists_as(&path, Metadata::is_file)? {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "missing .cogit/config; cannot determine repository format",
+            ));
+        }
+        check_format(&path)
     }
 
     /// Initialize exactly this work tree. Existing files are never truncated.
@@ -134,7 +139,7 @@ impl Repository {
 /// Only Git's original (implicit or explicit v0) SHA-1 layout is supported.
 /// Reject extensions and config indirection rather than guessing their effect.
 /// This check also runs before `init` repairs a single entry.
-fn check_format(path: &Path) -> io::Result<()> {
+fn check_format(path: &Path) -> io::Result<String> {
     let unsupported = || {
         io::Error::new(ErrorKind::Unsupported,
         "unsupported repository format or config; expected Git format 0 (SHA-1) without extensions or includes")
@@ -175,7 +180,7 @@ fn check_format(path: &Path) -> io::Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(config)
 }
 
 /// Some macOS filesystems ignore these Unicode characters when matching names.

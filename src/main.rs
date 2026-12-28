@@ -12,11 +12,16 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Start: init → add <path> → diff --cached → save -m <message> → status → log.\nOnly staged changes go into a commit. Run 'cogit commit --help' for identity setup.\nOnly listed commands are currently implemented."
+    after_help = "Start: init → config → add <path> → diff --cached → save -m <message> → status → log.\nOnly staged changes go into a commit. Run 'cogit config --help' for identity setup.\nOnly listed commands are currently implemented."
 )]
 enum Command {
     /// Initialize or repair .cogit in the current directory.
     Init,
+    /// Read or set user.name and user.email for this repository.
+    #[command(
+        after_help = "Examples:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\n  cogit config user.name\n  cogit config --list\n  cogit config --unset user.email\n\nSettings live in .cogit/config. Git identity environment variables override them."
+    )]
+    Config(cmd::config::ConfigArgs),
     /// Stage selected paths, including deletions. Use -A for the whole repository.
     Add {
         #[arg(short = 'A', long)]
@@ -47,7 +52,7 @@ enum Command {
     /// Record staged changes only; requires author and committer identities.
     #[command(
         visible_alias = "save",
-        after_help = "Set GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL\nin your environment (see README.md for an example).\n\nStage files with 'cogit add <path>' and review with 'cogit diff --cached'.\n'cogit save -m <message>' is identical to 'cogit commit -m <message>'.\nEdits made after staging stay in the worktree and are not recorded."
+        after_help = "Set your identity once per repository:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\nGIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL\noverride individual settings.\n\nStage files with 'cogit add <path>' and review with 'cogit diff --cached'.\n'cogit save -m <message>' is identical to 'cogit commit -m <message>'.\nEdits made after staging stay in the worktree and are not recorded."
     )]
     Commit {
         #[arg(short = 'm', long)]
@@ -106,7 +111,7 @@ enum Command {
         /// Expected current ID; use forty zeros to require an absent ref.
         old: ObjectId,
     },
-    /// Store a commit without moving HEAD. Set GIT_AUTHOR_* and GIT_COMMITTER_* first.
+    /// Store a commit without moving HEAD. Uses the same identity as commit.
     CommitTree {
         tree: ObjectId,
         /// Parent commit ID (repeat in order for multiple parents).
@@ -158,6 +163,7 @@ struct CatFileModeArgs {
 fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
+        Command::Config(args) => cmd::config::run(args),
         Command::Add { paths, .. } => {
             cogit::stage::add(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())

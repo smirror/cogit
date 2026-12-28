@@ -1,5 +1,6 @@
 pub mod cat_file;
 pub mod commit_tree;
+pub mod config;
 pub mod daily;
 pub mod hash_object;
 pub mod init;
