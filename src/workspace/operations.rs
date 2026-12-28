@@ -143,6 +143,16 @@ impl Details {
         ))
     }
 
+    pub(super) fn verify_published(&self, repo: &Repository, plan: &Journal) -> io::Result<()> {
+        if matches!(self.action.as_str(), "switch" | "merge")
+            && (!plan.from.is_empty() || !plan.to.is_empty())
+        {
+            verify_files(repo, &plan.new)
+        } else {
+            verify_files(repo, &plan.to)
+        }
+    }
+
     pub(super) fn finish(&self, repo: &Repository) -> io::Result<()> {
         let (before, after) = self
             .transition
@@ -302,6 +312,70 @@ impl Workspace<'_> {
         plan.record(self.repo)?;
         plan.apply_refs(self.repo, self.lock)
     }
+}
+
+#[test]
+fn interrupted_switch_checks_files_before_finishing_the_cursor() {
+    use crate::object::{
+        blob::Blob,
+        commit::{Commit, Signature},
+        tree::Mode,
+        Object,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _) = Repository::init(dir.path()).unwrap();
+    let data = Blob::new(b"original".to_vec());
+    let entry = Tracked {
+        mode: Mode::File,
+        intent: false,
+        id: repo.objects().write_blob(&data).unwrap(),
+    };
+    let new = Snapshot::from([(b"a".to_vec(), entry)]);
+    let sig = Signature::new("Demo", "demo@example.com", "1 +0000").unwrap();
+    let tree = snapshot::write_tree(&repo, &new).unwrap();
+    let commit = Commit::new(tree, vec![], sig.clone(), sig, b"root\n".to_vec()).unwrap();
+    let id = repo.objects().write(&Object::Commit(commit)).unwrap();
+    repo.update_ref("refs/heads/topic", id, None).unwrap();
+    let head = repo.resolve_ref("HEAD").unwrap();
+    let topic = repo.resolve_ref("refs/heads/topic").unwrap();
+    let mut plan = Journal {
+        before: tip(&head),
+        after: tip(&topic),
+        old: Snapshot::new(),
+        new: new.clone(),
+        from: Snapshot::new(),
+        to: new,
+        op: Some(Details::movement(
+            "switch",
+            &head,
+            &Movement::Switch(&topic),
+        )),
+    };
+    plan.record(&repo).unwrap();
+    plan.persist(&repo).unwrap();
+    plan.write_files(&repo).unwrap();
+    IndexLock::acquire(&repo)
+        .unwrap()
+        .publish(&plan.old, &plan.new)
+        .unwrap();
+    LockedHead::acquire(&repo, &head, Some(&topic))
+        .unwrap()
+        .switch(topic.target())
+        .unwrap();
+    let a = dir.path().join("a");
+    fs::write(&a, b"post-crash edits").unwrap();
+    assert!(recover(&repo).is_err());
+    assert_eq!(fs::read(&a).unwrap(), b"post-crash edits");
+    assert!(Cursor::load(&repo).unwrap().undo.is_empty());
+    fs::rename(&a, dir.path().join("aside")).unwrap();
+    work::create(&repo, b"a", entry).unwrap();
+    recover(&repo).unwrap();
+    replay(&repo, false, false).unwrap();
+    assert_eq!(repo.resolve_ref("HEAD").unwrap(), head);
+    assert_eq!(
+        fs::read(dir.path().join("aside")).unwrap(),
+        b"post-crash edits"
+    );
 }
 
 #[test]

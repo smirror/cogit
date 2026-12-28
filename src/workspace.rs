@@ -477,14 +477,20 @@ pub fn recover(repo: &Repository) -> io::Result<&'static str> {
         if actual != plan.new {
             return Err(invalid("published HEAD but index has changed"));
         }
-        // A save never writes working files; unrelated edits need not match the index.
+        // Keep the checkout verification even if only the cursor remains to
+        // publish. A save or branch rename must not require a clean worktree.
         if let Some(op) = &plan.op {
+            op.verify_published(repo, &plan)?;
             op.finish(repo)?;
         } else if !plan.from.is_empty() || !plan.to.is_empty() {
             verify_files(repo, &plan.new)?;
         }
     } else {
-        if tip(&head) != plan.before || (actual != plan.old && actual != plan.new) {
+        // New records compare the full ref set in published(), including
+        // both sides of a branch rename. Only old journals rely on tip text.
+        if (plan.op.is_none() && tip(&head) != plan.before)
+            || (actual != plan.old && actual != plan.new)
+        {
             return Err(invalid("HEAD or index changed; refusing recovery"));
         }
         let mut undo = Vec::new();
