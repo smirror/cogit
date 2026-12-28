@@ -17,6 +17,15 @@ use std::process::ExitCode;
 enum Command {
     /// Initialize or repair .cogit in the current directory.
     Init,
+    /// Inspect paths in the staging area (index).
+    LsFiles {
+        /// Include mode, object ID and stage.
+        #[arg(short = 's', long)]
+        stage: bool,
+        /// Print raw paths separated by NUL.
+        #[arg(short = 'z')]
+        nul: bool,
+    },
     /// Print the Git blob ID of a file, optionally storing it.
     #[command(visible_alias = "hash")]
     HashObject {
@@ -101,6 +110,10 @@ struct CatFileModeArgs {
 fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
+        Command::LsFiles { stage, nul } => {
+            let entries = cogit::index::read(&Repository::discover(".")?)?;
+            cogit::index::listing(&entries, stage, nul)
+        }
         Command::Log { revision, oneline } => cmd::log::log(&revision, oneline),
         Command::RevParse { revision } => {
             let (id, _) = Repository::discover(".")?.revision(&revision)?;

@@ -22,7 +22,7 @@ impl Mode {
         }
     }
 
-    fn raw(self) -> &'static str {
+    pub fn raw(self) -> &'static str {
         match self {
             Self::File => "100644",
             Self::Executable => "100755",
@@ -158,7 +158,7 @@ impl Tree {
 }
 
 // Default Git core.quotePath: C escapes and three-digit octal for non-ASCII bytes.
-fn quote_name(out: &mut Vec<u8>, name: &[u8]) -> io::Result<()> {
+pub fn quote_name(out: &mut Vec<u8>, name: &[u8]) -> io::Result<()> {
     if name
         .iter()
         .all(|&c| matches!(c, b' '..=b'~') && !matches!(c, b'"' | b'\\'))
