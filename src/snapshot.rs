@@ -26,8 +26,13 @@ pub fn from_commit(repo: &Repository, id: ObjectId) -> io::Result<Snapshot> {
     let Object::Commit(commit) = store.read(&id)? else {
         return Err(invalid("expected commit"));
     };
+    from_tree(repo, commit.tree())
+}
+
+pub fn from_tree(repo: &Repository, tree: ObjectId) -> io::Result<Snapshot> {
+    let store = repo.objects();
     let mut result = Snapshot::new();
-    let mut pending = vec![(commit.tree(), Vec::new(), 0)];
+    let mut pending = vec![(tree, Vec::new(), 0)];
     while let Some((id, prefix, depth)) = pending.pop() {
         if depth >= MAX_DEPTH {
             return Err(invalid("tree nesting limit exceeded"));

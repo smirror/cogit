@@ -18,6 +18,8 @@ cogit status
 
 After `save`, `st` shows ` M note`. Compare the blob ID in `ls-tree HEAD` with the one in `ls-files --stage`: both still describe `A`. The ID from `hash note` describes `B`. After the second commit, all three versions agree and `status` prints nothing.
 
+To inspect the result, use [show](history.md#inspect-one-save). To correct or undo an unpublished save, see [amend and unsave](editing-saves.md).
+
 ## Identity and errors
 
 Set `user.name` and `user.email` once with [cogit config](config.md), as in the [repository exercise](repository.md). The environment variables `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` override individual fields. A missing identity, blank message, or unchanged snapshot prevents a normal commit. If the branch changed while the commit was being written, inspect [history](history.md) before retrying.

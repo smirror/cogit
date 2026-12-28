@@ -43,6 +43,7 @@ pub enum Movement<'a> {
     Switch(&'a ResolvedRef),
     Advance(ObjectId, &'a ResolvedRef),
     Save(ObjectId),
+    Rewrite(Option<ObjectId>),
 }
 
 impl<'a> Workspace<'a> {
@@ -82,7 +83,7 @@ impl<'a> Workspace<'a> {
             Movement::Switch(branch) => {
                 branch.id.ok_or_else(|| invalid("branch does not exist"))?
             }
-            Movement::Stay | Movement::Save(_) => {
+            Movement::Stay | Movement::Save(_) | Movement::Rewrite(_) => {
                 return Err(invalid("checkout needs a destination"))
             }
         };
@@ -107,6 +108,16 @@ impl<'a> Workspace<'a> {
         self.apply(next, Snapshot::new(), Snapshot::new(), Movement::Save(id))
     }
 
+    /// Replace the local tip or return to an unborn branch, without rewriting files.
+    pub fn rewrite(self, id: Option<ObjectId>, next: Snapshot) -> io::Result<()> {
+        self.apply(
+            next,
+            Snapshot::new(),
+            Snapshot::new(),
+            Movement::Rewrite(id),
+        )
+    }
+
     /// Only `from` paths may be removed. All previous content, including an
     /// explicitly selected restore preimage, must already exist in the store.
     pub(crate) fn apply(
@@ -120,7 +131,10 @@ impl<'a> Workspace<'a> {
         let before = tip(&self.head);
         let (after, source) = match movement {
             Movement::Stay => (before.clone(), None),
-            Movement::Save(id) => (format!("{} {id}", self.head.target()), None),
+            Movement::Save(id) | Movement::Rewrite(Some(id)) => {
+                (format!("{} {id}", self.head.target()), None)
+            }
+            Movement::Rewrite(None) => (format!("{} ", self.head.target()), None),
             Movement::Switch(other) => (tip(other), Some(other)),
             Movement::Advance(id, other) => (format!("{} {id}", self.head.target()), Some(other)),
         };
@@ -137,6 +151,9 @@ impl<'a> Workspace<'a> {
         if index::read(repo)? != plan.old {
             return Err(invalid("index changed; retry"));
         }
+        if matches!(movement, Movement::Rewrite(_)) {
+            refs.back_up_tip(repo, &self.head)?;
+        }
         plan.persist(repo)?;
         let result = (|| -> io::Result<()> {
             plan.write_files(repo)?;
@@ -149,7 +166,10 @@ impl<'a> Workspace<'a> {
             match movement {
                 Movement::Stay => (),
                 Movement::Switch(other) => refs.switch(other.target())?,
-                Movement::Advance(id, _) | Movement::Save(id) => refs.advance(id)?,
+                Movement::Advance(id, _) | Movement::Save(id) | Movement::Rewrite(Some(id)) => {
+                    refs.advance(id)?
+                }
+                Movement::Rewrite(None) => refs.make_unborn()?,
             }
             fs::remove_file(repo.git_dir().join(JOURNAL))
         })();
@@ -549,6 +569,63 @@ mod tests {
                 b"not part of the save"
             );
             assert!(!repo.git_dir().join(JOURNAL).exists());
+        }
+    }
+
+    #[test]
+    fn recovering_unsave_of_first_commit_distinguishes_an_unborn_tip() {
+        use crate::object::{
+            commit::{Commit, Signature},
+            Object,
+        };
+        for published in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (repo, _) = Repository::init(root.path()).unwrap();
+            let mut p = plan(&repo);
+            let author = Signature::new("Demo", "demo@example.com", "1 +0000").unwrap();
+            let tree = snapshot::write_tree(&repo, &p.old).unwrap();
+            let commit =
+                Commit::new(tree, vec![], author.clone(), author, b"root\n".to_vec()).unwrap();
+            let old = repo.objects().write(&Object::Commit(commit)).unwrap();
+            p.after = tip(&repo.resolve_ref("HEAD").unwrap());
+            repo.update_ref("HEAD", old, None).unwrap();
+            let head = repo.resolve_ref("HEAD").unwrap();
+            p.before = tip(&head);
+            p.from.clear();
+            p.to.clear();
+            p.new = p.old.clone();
+            let intent = p.new.get_mut(b"old".as_slice()).unwrap();
+            intent.id = repo.objects().write_blob(&Blob::new(Vec::new())).unwrap();
+            intent.intent = true;
+            {
+                let refs = LockedHead::acquire(&repo, &head, None).unwrap();
+                refs.back_up_tip(&repo, &head).unwrap();
+                p.persist(&repo).unwrap();
+                IndexLock::acquire(&repo)
+                    .unwrap()
+                    .publish(&p.old, &p.new)
+                    .unwrap();
+                if published {
+                    refs.make_unborn().unwrap();
+                }
+            }
+            fs::write(root.path().join("old"), b"latest").unwrap();
+            recover(&repo).unwrap();
+            assert_eq!(
+                index::read(&repo).unwrap(),
+                if published { p.new } else { p.old }
+            );
+            assert_eq!(
+                repo.resolve_ref("HEAD").unwrap().id,
+                (!published).then_some(old)
+            );
+            assert_eq!(
+                repo.resolve_ref(&format!("refs/cogit/backup/{old}"))
+                    .unwrap()
+                    .id,
+                Some(old)
+            );
+            assert_eq!(fs::read(root.path().join("old")).unwrap(), b"latest");
         }
     }
 

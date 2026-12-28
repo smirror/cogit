@@ -2,13 +2,13 @@
 
 [Feature guides](README.md) · [Restore a single file](restore.md) · [Verify the result](#verify-the-result)
 
-Use this procedure when cogit reports **`unfinished worktree update`** after `save`, `switch`, `merge`, `rm`, or `restore`. A rejected merge conflict or a missing file alone does not call for `recover`.
+Use this procedure when cogit reports **`unfinished worktree update`** after `save`, `amend`, `unsave`, `switch`, `merge`, `rm`, or `restore`. A rejected merge conflict or a missing file alone does not call for `recover`.
 
 ## Before you write anything
 
 1. Stop Git, cogit, editors, and other writers. Back up the entire working directory **including `.cogit`** to a separate location. Keep any files created after the interruption.
 2. Do not delete `.cogit/worktree-recovery`. It records the intended and previous ref values, index snapshots, and blob IDs for affected paths. `status` can help you inspect the current state, but it may show a partial update.
-3. A killed process can leave `.cogit/index.lock`, `.cogit/HEAD.lock`, or a lock under `.cogit/refs/heads/`. Move a lock to the backup location only if you have confirmed that no writer is active and that this operation left it behind. If ownership is unclear, stop and investigate.
+3. A killed process can leave `.cogit/index.lock`, `.cogit/HEAD.lock`, or a lock under `.cogit/refs/heads/` or `.cogit/refs/cogit/backup/`. Move a lock to the backup location only if you have confirmed that no writer is active and that this operation left it behind. If ownership is unclear, stop and investigate.
 
 ## Run recovery
 
@@ -24,6 +24,8 @@ Run `cogit recover` from the affected repository. It checks the journal, HEAD, i
 **Recovery never deletes a worktree file.** Before rollback, cogit lists any existing affected files that differ from their pre-operation state and stops. Even a file that matches the planned output byte for byte might have been created by someone else after the interruption. Review each listed file, move it outside the worktree, and retry `cogit recover`. Keep the moved copies until you have reviewed the result.
 
 Only missing files with a known preimage are recreated. An old journal may describe an overlong destination that did not exist before the operation. Recovery leaves that destination alone and restores the other paths. Empty directories can remain.
+
+An interrupted `amend` or `unsave` can leave a [backup ref](editing-saves.md#find-the-original-save) even if the branch did not move. Recovery checks the branch and index, not the presence of that backup. Neither operation writes working files.
 
 ## Verify the result
 

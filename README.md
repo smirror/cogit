@@ -50,9 +50,14 @@ cogit log --oneline
 | Review tracked changes since the last save | `cogit diff` |
 | Record all tracked changes | `cogit save "message"` |
 | Record just one file or directory | `cogit save "message" <path>` |
+| Inspect the last save or an earlier one | `cogit show` or `cogit show <revision>` |
+| Fold all tracked changes into the last local save | `cogit amend` or `cogit amend "new message"` |
+| Undo the last local save but keep working files | `cogit unsave` |
 | Switch to a branch, creating it if needed | `cogit switch <name>` |
 
 **Track once, then just save.** `track` registers a name, not a version. Edit `hello.txt` again, then run `cogit save "Update greeting"`. The current contents are saved. New files stay out until you track them. `track .` registers all currently present, non-ignored files under this directory, not files you create later. See [tracking and selective saves](docs/tracking.md).
+
+Use [`amend` and `unsave`](docs/editing-saves.md) only on unpublished saves. Both keep a backup of the original commit. Run `cogit diff` before amending: even when you supply a message, `amend` includes all tracked changes.
 
 Upgrading? If the overview says **Picked for save**, a previous `pick`, `add` or Git operation has already selected content. cogit preserves that version for the next save instead of replacing it with later edits. See [compatibility](docs/tracking.md#existing-picks).
 
@@ -163,7 +168,8 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 | [Explore Git’s index](docs/staging.md) | `ls-files`, `write-tree`, legacy `pick` / `unpick` |
 | [Review changes](docs/status-diff.md) | `cogit` (no arguments), `status` (`st`), `diff`, `diff --cached` |
 | [Record a snapshot](docs/commits.md) | `save`, `commit-tree` |
-| [Read history and inspect refs](docs/history.md) | `log` (`history`), `rev-parse` (`rev`), `update-ref` |
+| [Read history and inspect refs](docs/history.md) | `log` (`history`), `show`, `rev-parse` (`rev`), `update-ref` |
+| [Edit the last local save](docs/editing-saves.md) | `amend`, `unsave` |
 | [Create or switch branches](docs/branches.md) | `branch`, `switch` |
 | [Integrate independent changes](docs/merge.md) | `merge` |
 | [Restore a tracked file from the index](docs/restore.md) | `restore` |

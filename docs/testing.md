@@ -29,6 +29,7 @@ For another integration suite, use the filename under `tests/` without `.rs` aft
 | Tree and commit encoding, parent order and timestamps | [Trees](../tests/tree.rs), [commits](../tests/commit.rs) |
 | Tracking, selective saves, forgetting files and Git intent-to-add | [Tracking](../tests/tracking.rs) |
 | Index encoding, legacy picks, status and diff | [Index](../tests/index.rs), [staging](../tests/stage.rs), [pick and save](../tests/pick_save.rs), [daily commands](../tests/daily.rs) |
+| Inspecting a save, rewriting a local tip, preserving files and backup refs | [Show, amend and unsave](../tests/save_history.rs) |
 | History traversal and concurrent ref updates | [History](../tests/history.rs), [refs](../tests/refs.rs) |
 | Switching, restoring files and refusing unsafe merges | [Branches](../tests/branches.rs), [merges](../tests/merge.rs) |
 | Interrupted writes and recovery before or after HEAD moves | [Workspace unit tests](../src/workspace.rs) |
