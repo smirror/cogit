@@ -22,6 +22,20 @@ git --git-dir=.cogit --work-tree=. fsck --full --strict
 
 Before the restore, `MD note` means you staged a modification and then removed the working file. Afterward, `M  note` means the staged edit is still there. You got `D`, not the older committed `C`. The practice repository intentionally ends with a staged change.
 
+## Move a file or read an older save
+
+`cogit mv note archive/note` moves one tracked regular file to an unused path,
+creating missing parent directories. The contents and executable bit move with
+it, including unsaved edits. Finish existing picks first. A subsequent `save`
+records a deletion and addition, not a special rename object.
+
+`cogit restore --from main note` reads the path and executable bit from a
+commit, not the index. Use a branch, lightweight tag, full ref or full commit ID.
+An existing tracked path keeps its index entry; an absent, untracked path is
+registered again. An **existing untracked file is never replaced**. A path
+missing from the selected save is an error, not a deletion. Review the result
+with `cogit diff` before saving. Both commands support [undo](operations.md).
+
 ## Decide whether to replace an edit
 
 If the file exists and differs from the index, `restore` refuses to overwrite it by default.

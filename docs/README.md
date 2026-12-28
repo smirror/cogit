@@ -6,6 +6,10 @@
 - **Learn Git internals:** [Follow one file](#follow-the-file) from the working directory into a commit, then inspect a two-branch merge. Use a fresh practice directory for this sequence, separate from the tracking examples.
 - **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
 
+- **Keep work safe:** [Move and restore files](restore.md), [undo and shelve](operations.md), or [check repository integrity](check.md).
+- **Set up the CLI:** [Identity scopes](config.md), [help, compatibility and completions](cli.md).
+- **Follow the project:** [Roadmap and maintenance](roadmap.md) · [Changelog](../CHANGELOG.md).
+
 ## Set up a practice directory
 
 Start a fresh Bash session at the root of the source checkout on macOS or Linux. Run the following commands and check the printed path before continuing. The exercises create, change, and remove files inside this directory.
@@ -28,7 +32,7 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | 6. [History and refs](history.md) | How does HEAD find a commit and its parents? | `log`, `show`, `rev-parse`, `update-ref` |
 | 7. [Branches](branches.md) | How is creating a branch different from switching to it? | `branch`, `switch` |
 | 8. [Merge](merge.md) | When does a merge need a second parent? | `merge` |
-| 9. [Restore](restore.md) | How do I get a missing file back? | `restore` |
+| 9. [Restore](restore.md) | How do I get a missing file back? | `restore`, `restore --from` |
 
 [Recovery](recovery.md) is a separate troubleshooting guide, not a step to run in a healthy repository. After the exercises, leave the practice directory with `cd ..`. Keep the printed directory for inspection or remove just that directory once you no longer need it.
 
@@ -39,6 +43,8 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | HEAD | A reference or a direct commit ID. The commit points to a tree. | `save`, `amend`, `unsave`, `switch`, `merge`, low-level `update-ref` |
 | Index | Tracked names, file modes and blob IDs | `track`, `forget`, `save`, `amend`, `unsave`, `rm`, `switch`, `merge` |
 | Worktree | The actual files you edit | Your editor, `rm`, `switch`, `restore`, `merge` |
+
+[Local operations](operations.md) record changes to these three states separately from Git commits. `undo` and `redo` can move refs, change tracking or write files, depending on the operation.
 
 Ordinarily `track` registers a path and `save` reads its current bytes. The index exercise uses the compatibility commands `pick` and `unpick` to show how Git can also select a specific version. `restore` copies a saved or explicitly picked version back to disk.
 

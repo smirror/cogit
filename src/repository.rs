@@ -73,7 +73,7 @@ impl Repository {
         }
         Err(io::Error::new(
             ErrorKind::NotFound,
-            format!("no .cogit repository found from {}", start.display()),
+            format!("no .cogit repository found from {}; enter a repository or run 'cogit init' to start one", start.display()),
         ))
     }
 

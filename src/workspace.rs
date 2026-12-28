@@ -12,6 +12,10 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 
+mod operations;
+use operations::Details;
+pub use operations::{replay, shelve, unshelve};
+
 const JOURNAL: &str = "worktree-recovery";
 const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";
 
@@ -99,22 +103,47 @@ impl<'a> Workspace<'a> {
             .filter(|(p, v)| self.index.get(*p) != Some(v))
             .map(|(p, v)| (p.clone(), *v))
             .collect();
-        self.apply(next, from, to, movement)
+        let action = if matches!(movement, Movement::Switch(_)) {
+            "switch"
+        } else {
+            "merge"
+        };
+        self.apply(next, from, to, movement, action)
+    }
+
+    pub(crate) fn stage(self, next: Snapshot, action: &str) -> io::Result<()> {
+        if next == self.index {
+            return Ok(());
+        }
+        self.apply(
+            next,
+            Snapshot::new(),
+            Snapshot::new(),
+            Movement::Stay,
+            action,
+        )
     }
 
     /// Publish the new index and HEAD together using the checkout recovery journal.
     /// No worktree path is part of the write set, including for partial saves.
     pub fn save(self, id: ObjectId, next: Snapshot) -> io::Result<()> {
-        self.apply(next, Snapshot::new(), Snapshot::new(), Movement::Save(id))
+        self.apply(
+            next,
+            Snapshot::new(),
+            Snapshot::new(),
+            Movement::Save(id),
+            "save",
+        )
     }
 
     /// Replace the local tip or return to an unborn branch, without rewriting files.
-    pub fn rewrite(self, id: Option<ObjectId>, next: Snapshot) -> io::Result<()> {
+    pub fn rewrite(self, id: Option<ObjectId>, next: Snapshot, action: &str) -> io::Result<()> {
         self.apply(
             next,
             Snapshot::new(),
             Snapshot::new(),
             Movement::Rewrite(id),
+            action,
         )
     }
 
@@ -126,6 +155,7 @@ impl<'a> Workspace<'a> {
         from: Snapshot,
         to: Snapshot,
         movement: Movement<'_>,
+        action: &str,
     ) -> io::Result<()> {
         let repo = self.repo;
         let before = tip(&self.head);
@@ -139,7 +169,8 @@ impl<'a> Workspace<'a> {
             Movement::Advance(id, other) => (format!("{} {id}", self.head.target()), Some(other)),
         };
         let mut refs = LockedHead::acquire(repo, &self.head, source)?;
-        let plan = Journal {
+        let mut plan = Journal {
+            op: Some(Details::movement(action, &self.head, &movement)),
             before,
             after,
             old: self.index,
@@ -154,15 +185,9 @@ impl<'a> Workspace<'a> {
         if matches!(movement, Movement::Rewrite(_)) {
             refs.back_up_tip(repo, &self.head)?;
         }
-        plan.persist(repo)?;
-        let result = (|| -> io::Result<()> {
-            plan.write_files(repo)?;
-            if matches!(movement, Movement::Switch(_) | Movement::Advance(_, _)) {
-                verify_files(repo, &plan.new)?;
-            }
-            if plan.old != plan.new {
-                self.lock.publish(&plan.old, &plan.new)?;
-            }
+        plan.record(repo)?;
+        let verify = matches!(movement, Movement::Switch(_) | Movement::Advance(_, _));
+        plan.execute(repo, self.lock, verify, || {
             match movement {
                 Movement::Stay => (),
                 Movement::Switch(other) => refs.switch(other.target())?,
@@ -171,10 +196,56 @@ impl<'a> Workspace<'a> {
                 }
                 Movement::Rewrite(None) => refs.make_unborn()?,
             }
-            fs::remove_file(repo.git_dir().join(JOURNAL))
-        })();
-        result.map_err(|e| io::Error::other(format!("{e}; {RECOVER}")))
+            Ok(())
+        })
     }
+}
+
+fn registration(
+    repo: &Repository,
+    mut entry: crate::index::Tracked,
+) -> io::Result<crate::index::Tracked> {
+    entry.id = repo
+        .objects()
+        .write_blob(&crate::object::blob::Blob::new(Vec::new()))?;
+    entry.intent = true;
+    Ok(entry)
+}
+
+pub fn move_file(
+    repo: &Repository,
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    let src = work::relative(repo, source)?;
+    let dst = work::relative(repo, destination)?;
+    work::validate_target(&dst)?;
+    let head = snapshot::from_tip(repo, ws.head.id)?;
+    let mut next = ws.index.clone();
+    let tracked = next
+        .remove(&src)
+        .ok_or_else(|| invalid("mv requires a tracked source file"))?;
+    if crate::stage::has_picks(&head, &ws.index) {
+        return Err(invalid("save or unpick existing picks before moving files"));
+    }
+    if ws.index.contains_key(&dst) || head.contains_key(&dst) || work::file(repo, &dst)?.is_some() {
+        return Err(invalid(
+            "destination already exists or is tracked; choose an unused path",
+        ));
+    }
+    let (entry, blob) = work::file(repo, &src)?.ok_or_else(|| invalid("source file is missing"))?;
+    repo.objects().write_blob(&blob)?;
+    let mut intent = registration(repo, tracked)?;
+    intent.mode = entry.mode;
+    next.insert(dst.clone(), intent);
+    ws.apply(
+        next,
+        Snapshot::from([(src, entry)]),
+        Snapshot::from([(dst, entry)]),
+        Movement::Stay,
+        "mv",
+    )
 }
 
 /// Restore exactly one index path. Dirty content needs explicit approval of
@@ -184,12 +255,26 @@ pub fn restore(
     input: &std::path::Path,
     expected: Option<ObjectId>,
 ) -> io::Result<()> {
+    restore_from(repo, input, expected, None)
+}
+
+pub fn restore_from(
+    repo: &Repository,
+    input: &std::path::Path,
+    expected: Option<ObjectId>,
+    revision: Option<&str>,
+) -> io::Result<()> {
     let ws = Workspace::begin(repo)?;
     let path = work::relative(repo, input)?;
-    let target = *ws
-        .index
-        .get(&path)
-        .ok_or_else(|| invalid("restore requires a tracked index path"))?;
+    let indexed = ws.index.get(&path).copied();
+    let target = if let Some(rev) = revision {
+        let (id, _) = repo.revision(rev)?;
+        *snapshot::from_commit(repo, id)?
+            .get(&path)
+            .ok_or_else(|| invalid("file not found in that save"))?
+    } else {
+        indexed.ok_or_else(|| invalid("restore requires a tracked path or --from <revision>"))?
+    };
     if target.intent {
         return Err(invalid(
             "no saved version yet; use 'cogit forget <path>' to stop tracking",
@@ -198,14 +283,19 @@ pub fn restore(
     let mut from = Snapshot::new();
     match work::file(repo, &path)? {
         Some((actual, blob)) => {
+            if indexed.is_none() {
+                return Err(invalid(
+                    "untracked file in the way; move it aside before restoring",
+                ));
+            }
             if expected.is_some_and(|id| id != actual.id) {
                 return Err(invalid("file changed; review diff and check hash again"));
             }
             if actual == target {
                 return Ok(());
             }
-            if expected.is_none() {
-                return Err(invalid(format!("modified file; review diff and back it up, then use restore --expect {} <path>",actual.id)));
+            if expected.is_none() && indexed != Some(actual) {
+                return Err(invalid(format!("modified file; review diff and back it up, then retry restore with --expect {}",actual.id)));
             }
             repo.objects().write_blob(&blob)?;
             from.insert(path.clone(), actual);
@@ -213,8 +303,22 @@ pub fn restore(
         None if expected.is_some() => return Err(invalid("expected file is now missing")),
         None => (),
     }
-    let next = ws.index.clone();
-    ws.apply(next, from, Snapshot::from([(path, target)]), Movement::Stay)
+    let mut next = ws.index.clone();
+    if indexed.is_none() {
+        let head = snapshot::from_tip(repo, ws.head.id)?;
+        let item = match head.get(&path) {
+            Some(entry) => *entry,
+            None => registration(repo, target)?,
+        };
+        next.insert(path.clone(), item);
+    }
+    ws.apply(
+        next,
+        from,
+        Snapshot::from([(path, target)]),
+        Movement::Stay,
+        "restore",
+    )
 }
 
 fn tip(head: &ResolvedRef) -> String {
@@ -237,6 +341,7 @@ fn verify_files(repo: &Repository, files: &Snapshot) -> io::Result<()> {
 }
 
 struct Journal {
+    op: Option<Details>,
     before: String,
     after: String,
     old: Snapshot,
@@ -281,7 +386,7 @@ impl Journal {
         verify_files(repo, &self.to)
     }
 
-    fn persist(&self, repo: &Repository) -> io::Result<()> {
+    fn encode(&self) -> io::Result<Vec<u8>> {
         let mut bytes = format!("COGIT1\n{}\n{}\n", self.before, self.after).into_bytes();
         for entries in [&self.old, &self.new, &self.from, &self.to] {
             let block = index::encode(entries)?;
@@ -289,7 +394,15 @@ impl Journal {
             bytes.extend(n.to_be_bytes());
             bytes.extend(block);
         }
+        if let Some(op) = &self.op {
+            serde_json::to_writer(&mut bytes, op)?;
+        }
         bytes.extend(Sha1::digest(&bytes));
+        Ok(bytes)
+    }
+
+    fn persist(&self, repo: &Repository) -> io::Result<()> {
+        let bytes = self.encode()?;
         let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
@@ -303,7 +416,10 @@ impl Journal {
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("unsafe recovery file"));
         }
-        let bytes = fs::read(path)?;
+        Self::decode(&fs::read(path)?)
+    }
+
+    fn decode(bytes: &[u8]) -> io::Result<Self> {
         let bad = || invalid("invalid worktree recovery record; preserve it for manual inspection");
         let (data, sum) = bytes.split_at(bytes.len().saturating_sub(20));
         if &Sha1::digest(data)[..] != sum {
@@ -333,10 +449,12 @@ impl Journal {
             new: block()?,
             from: block()?,
             to: block()?,
+            op: if rest.is_empty() {
+                None
+            } else {
+                Some(serde_json::from_slice(rest).map_err(|_| bad())?)
+            },
         };
-        if !rest.is_empty() {
-            return Err(bad());
-        }
         Ok(plan)
     }
 }
@@ -350,17 +468,29 @@ pub fn recover(repo: &Repository) -> io::Result<&'static str> {
     let head = repo.resolve_ref("HEAD")?;
     let _refs = LockedHead::acquire(repo, &head, None)?;
     let actual = index::read(repo)?;
-    let done = tip(&head) == plan.after && plan.before != plan.after;
+    let done = if let Some(op) = &plan.op {
+        op.published(repo)?
+    } else {
+        tip(&head) == plan.after && plan.before != plan.after
+    };
     if done {
         if actual != plan.new {
             return Err(invalid("published HEAD but index has changed"));
         }
-        // A save never writes working files; unrelated edits need not match the index.
-        if !plan.from.is_empty() || !plan.to.is_empty() {
+        // Keep the checkout verification even if only the cursor remains to
+        // publish. A save or branch rename must not require a clean worktree.
+        if let Some(op) = &plan.op {
+            op.verify_published(repo, &plan)?;
+            op.finish(repo)?;
+        } else if !plan.from.is_empty() || !plan.to.is_empty() {
             verify_files(repo, &plan.new)?;
         }
     } else {
-        if tip(&head) != plan.before || (actual != plan.old && actual != plan.new) {
+        // New records compare the full ref set in published(), including
+        // both sides of a branch rename. Only old journals rely on tip text.
+        if (plan.op.is_none() && tip(&head) != plan.before)
+            || (actual != plan.old && actual != plan.new)
+        {
             return Err(invalid("HEAD or index changed; refusing recovery"));
         }
         let mut undo = Vec::new();
@@ -440,6 +570,7 @@ mod tests {
             .publish(&Snapshot::new(), &old)
             .unwrap();
         Journal {
+            op: None,
             before: tip(&repo.resolve_ref("HEAD").unwrap()),
             after: "refs/heads/elsewhere ".into(),
             from: old.clone(),

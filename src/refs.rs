@@ -91,6 +91,14 @@ fn parent<'a>(repo: &Repository, name: &'a str, create: bool) -> io::Result<(Fil
     Ok((dir.into(), leaf))
 }
 
+pub(crate) fn loose_value(repo: &Repository, name: &str) -> io::Result<Option<String>> {
+    match read_loose(repo, name) {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn read_loose(repo: &Repository, name: &str) -> io::Result<String> {
     let (dir, leaf) = parent(repo, name, false)?;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
@@ -160,7 +168,7 @@ impl Repository {
         }
     }
 
-    /// Accept only full OIDs, HEAD, full refs and short local branch names.
+    /// Resolve short names only when a branch and a tag cannot be confused.
     pub fn revision(&self, spec: &str) -> io::Result<(ObjectId, Object)> {
         let id = if let Ok(id) = spec.parse::<ObjectId>() {
             id
@@ -168,7 +176,19 @@ impl Repository {
             let name = if spec == "HEAD" || spec.starts_with("refs/") {
                 spec.to_owned()
             } else {
-                format!("refs/heads/{spec}")
+                let branch = format!("refs/heads/{spec}");
+                let tag = format!("refs/tags/{spec}");
+                let has_branch = self.resolve_ref(&branch)?.id.is_some();
+                match self.resolve_ref(&tag) {
+                    Ok(t) if t.id.is_some() && has_branch => {
+                        return Err(invalid(
+                            "ambiguous name; specify refs/heads/... or refs/tags/...",
+                        ))
+                    }
+                    Ok(t) if t.id.is_some() => tag,
+                    Err(e) if !(has_branch && e.kind() == ErrorKind::Unsupported) => return Err(e),
+                    _ => branch,
+                }
             };
             let resolved = self.resolve_ref(&name)?;
             resolved.id.ok_or_else(|| {
@@ -227,6 +247,102 @@ impl Repository {
     }
 }
 
+/// Expected loose ref values for a small compare-and-swap transaction. None
+/// means the name must be absent. Unchanged names act as read locks.
+pub(crate) type Values = std::collections::BTreeMap<String, Option<String>>;
+
+impl ResolvedRef {
+    pub(crate) fn values(&self) -> Values {
+        let mut values = Values::new();
+        for pair in self.chain.windows(2) {
+            values.insert(pair[0].clone(), Some(format!("ref: {}", pair[1])));
+        }
+        values.insert(self.target().to_owned(), self.id.map(|id| id.to_string()));
+        values
+    }
+}
+
+pub(crate) struct Transaction<'a> {
+    locks: Vec<(&'a str, RefLock<'a>)>,
+}
+
+impl<'a> Transaction<'a> {
+    pub(crate) fn lock(repo: &Repository, before: &'a Values, after: &Values) -> io::Result<Self> {
+        if before.keys().ne(after.keys()) {
+            return Err(invalid("inconsistent ref set"));
+        }
+        let mut locks = Vec::new();
+        for (name, old) in before {
+            let new = &after[name];
+            if new != old {
+                if name != "HEAD"
+                    && !name.starts_with("refs/heads/")
+                    && !name.starts_with("refs/tags/")
+                {
+                    return Err(invalid("unsupported ref change"));
+                }
+                if name == "HEAD" && new.is_none() {
+                    return Err(invalid("cannot remove HEAD"));
+                }
+                if let Some(value) = new {
+                    if let Some(target) = value.strip_prefix("ref: ") {
+                        validate(target)?;
+                        if name != "HEAD"
+                            || !target.starts_with("refs/heads/")
+                            || !after.contains_key(target)
+                        {
+                            return Err(invalid("invalid symbolic ref change"));
+                        }
+                    } else {
+                        let id = value.parse().map_err(|_| invalid("invalid new ref ID"))?;
+                        if !matches!(repo.objects().read(&id)?, Object::Commit(_)) {
+                            return Err(invalid("expected a commit"));
+                        }
+                    }
+                }
+            }
+            let lock = RefLock::acquire(repo, name)?;
+            let actual = loose_value(repo, name)?;
+            if &actual != old {
+                return Err(changed());
+            }
+            locks.push((name.as_str(), lock));
+        }
+        // Never reveal an older packed value when deleting a loose name.
+        match fs::symlink_metadata(repo.git_dir().join("packed-refs")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(invalid("packed-refs unsupported")),
+        }
+        locks.sort_by_key(|(name, _)| {
+            if after[*name].is_none() {
+                2
+            } else if *name == "HEAD" {
+                1
+            } else {
+                0
+            }
+        });
+        Ok(Self { locks })
+    }
+
+    /// Create destinations before moving HEAD, and remove sources last. A late
+    /// failure may leave both names, never an unreferenced branch in transit.
+    pub(crate) fn publish(&mut self, before: &Values, after: &Values) -> io::Result<()> {
+        for (name, lock) in &mut self.locks {
+            if before[*name] == after[*name] {
+                continue;
+            }
+            if let Some(value) = &after[*name] {
+                lock.publish(value)?;
+            } else {
+                unlinkat(&lock.dir, lock.leaf, AtFlags::empty())?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Hold both the current symbolic chain and the branch being read while a
 /// checkout or merge prepares its files. The last operation publishes HEAD.
 pub(crate) struct LockedHead<'a> {
@@ -259,31 +375,6 @@ impl<'a> LockedHead<'a> {
             return Err(changed());
         }
         Ok(Self { locks, leaf })
-    }
-
-    pub fn create_and_switch(
-        repo: &Repository,
-        head: &'a ResolvedRef,
-        branch: &'a ResolvedRef,
-        id: ObjectId,
-    ) -> io::Result<()> {
-        if branch.id.is_some()
-            || head.id != Some(id)
-            || head.chain.contains(&branch.chain[0])
-            || branch.chain.len() != 1
-        {
-            return Err(changed());
-        }
-        // Recheck both refs under their locks. Publish the new branch first so
-        // HEAD never points at a missing ref, even if the second rename fails.
-        let mut refs = Self::acquire(repo, head, Some(branch))?;
-        refs.locks.last_mut().unwrap().publish(id)?;
-        refs.switch(branch.target()).map_err(|e| {
-            io::Error::other(format!(
-                "created {} but could not switch HEAD: {e}; retry switch",
-                branch.target()
-            ))
-        })
     }
 
     pub fn switch(&mut self, target: &str) -> io::Result<()> {

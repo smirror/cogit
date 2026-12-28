@@ -1,6 +1,7 @@
-use crate::index::{self, invalid, IndexLock, Snapshot};
+use crate::index::{self, invalid, Snapshot};
 use crate::object::blob::Blob;
 use crate::repository::Repository;
+use crate::workspace::{Movement, Workspace};
 use crate::{snapshot, work};
 use std::collections::BTreeSet;
 use std::io;
@@ -26,11 +27,9 @@ pub fn has_picks(head: &Snapshot, index: &Snapshot) -> bool {
 }
 
 pub fn track(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
-    let _guard = crate::workspace::guard(repo, false)?;
-    let lock = IndexLock::acquire(repo)?;
-    let old = index::read(repo)?;
-    let before = repo.resolve_ref("HEAD")?;
-    let head = snapshot::from_tip(repo, before.id)?;
+    let ws = Workspace::begin(repo)?;
+    let old = ws.index.clone();
+    let head = snapshot::from_tip(repo, ws.head.id)?;
     if !head.is_empty() && !repo.git_dir().join("index").try_exists()? {
         return Err(invalid(
             "missing index; refusing to forget previously tracked files",
@@ -68,11 +67,10 @@ pub fn track(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     if next == old {
         return Ok(());
     }
-    let _refs = crate::refs::LockedHead::acquire(repo, &before, None)?;
     if next.values().any(|item| item.intent) {
         repo.objects().write_blob(&empty)?;
     }
-    lock.publish(&old, &next)
+    ws.stage(next, "track")
 }
 
 /// Remove names from the next snapshot, never files from the worktree.
@@ -80,11 +78,9 @@ pub fn forget(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     if inputs.is_empty() {
         return Err(invalid("specify paths to forget"));
     }
-    let _guard = crate::workspace::guard(repo, false)?;
-    let lock = IndexLock::acquire(repo)?;
-    let old = index::read(repo)?;
-    let before = repo.resolve_ref("HEAD")?;
-    let head = snapshot::from_tip(repo, before.id)?;
+    let ws = Workspace::begin(repo)?;
+    let old = &ws.index;
+    let head = snapshot::from_tip(repo, ws.head.id)?;
     let mut next = old.clone();
     for prefix in selection(repo, inputs)? {
         let mut found = false;
@@ -104,8 +100,7 @@ pub fn forget(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
             )));
         }
     }
-    let _refs = crate::refs::LockedHead::acquire(repo, &before, None)?;
-    lock.publish(&old, &next)
+    ws.stage(next, "forget")
 }
 
 /// Build the commit from HEAD and the selected paths, and update just those
@@ -161,9 +156,8 @@ pub fn prepare_save(
 }
 
 pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
-    let _guard = crate::workspace::guard(repo, false)?;
-    let lock = IndexLock::acquire(repo)?;
-    let old = index::read(repo)?;
+    let ws = Workspace::begin(repo)?;
+    let old = &ws.index;
     let mut next = old.clone();
     let selected = selection(repo, inputs)?;
     let paths = work::paths(repo)?;
@@ -198,17 +192,15 @@ pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
             )));
         }
     }
-    lock.publish(&old, &next)
+    ws.stage(next, "pick")
 }
 
 /// Reset just the selected index entries to HEAD (empty before the first save).
 /// Both sides matter: a picked deletion exists only in HEAD, a new file only in the index.
 pub fn unpick(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
-    let _guard = crate::workspace::guard(repo, false)?;
-    let lock = IndexLock::acquire(repo)?;
-    let old = index::read(repo)?;
-    let before = repo.resolve_ref("HEAD")?;
-    let head = snapshot::from_tip(repo, before.id)?;
+    let ws = Workspace::begin(repo)?;
+    let old = &ws.index;
+    let head = snapshot::from_tip(repo, ws.head.id)?;
     let mut next = old.clone();
     for prefix in selection(repo, inputs)? {
         let mut found = false;
@@ -227,15 +219,10 @@ pub fn unpick(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
             )));
         }
     }
-    if old == next {
-        return Ok(());
-    }
-    let _refs = crate::refs::LockedHead::acquire(repo, &before, None)?;
-    lock.publish(&old, &next)
+    ws.stage(next, "unpick")
 }
 
 pub fn rm(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
-    use crate::workspace::{Movement, Workspace};
     let ws = Workspace::begin(repo)?;
     let head = snapshot::from_tip(repo, ws.head.id)?;
     let mut next = ws.index.clone();
@@ -255,5 +242,5 @@ pub fn rm(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
             remove.insert(path, tracked);
         }
     }
-    ws.apply(next, remove, index::Snapshot::new(), Movement::Stay)
+    ws.apply(next, remove, index::Snapshot::new(), Movement::Stay, "rm")
 }

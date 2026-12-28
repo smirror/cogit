@@ -1,4 +1,5 @@
 pub mod cat_file;
+pub mod check;
 pub mod commit_tree;
 pub mod config;
 pub mod daily;

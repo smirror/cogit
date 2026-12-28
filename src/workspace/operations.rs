@@ -1,0 +1,513 @@
+//! Immutable local operations reuse the recovery plan's four Git indexes.
+//! A small cursor file is published last. A journal includes both cursors so
+//! recovery can distinguish a committed index-only operation from a partial one.
+use super::*;
+use crate::refs::{loose_value, Transaction, Values};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Cursor {
+    undo: Vec<String>,
+    redo: Vec<String>,
+    shelf: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Details {
+    action: String,
+    before: Values,
+    after: Values,
+    transition: Option<(Cursor, Cursor)>,
+    // Only unshelve consumes a shelf; undo must restore its original ID.
+    consumes: Option<String>,
+}
+
+fn read(repo: &Repository, name: &str) -> io::Result<Vec<u8>> {
+    let path = repo.git_dir().join(name);
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(invalid("unsafe local operation file"));
+    }
+    fs::read(path)
+}
+
+fn write(repo: &Repository, name: &str, data: &[u8], replace: bool) -> io::Result<()> {
+    let path = repo.git_dir().join(name);
+    let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    if replace {
+        temp.persist(path)
+    } else {
+        temp.persist_noclobber(path)
+    }
+    .map_err(|e| e.error)?;
+    Ok(())
+}
+
+impl Cursor {
+    fn load(repo: &Repository) -> io::Result<Self> {
+        let bytes = match read(repo, "operations") {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            other => other?,
+        };
+        let (raw, sum) = bytes.split_at(bytes.len().saturating_sub(20));
+        if &Sha1::digest(raw)[..] != sum {
+            return Err(invalid(
+                "invalid operation history checksum; preserve .cogit/operations",
+            ));
+        }
+        Ok(serde_json::from_slice(raw)?)
+    }
+
+    fn publish(&self, repo: &Repository) -> io::Result<()> {
+        let mut data = serde_json::to_vec(self)?;
+        data.extend(Sha1::digest(&data));
+        write(repo, "operations", &data, true)
+    }
+}
+
+impl Details {
+    pub(super) fn movement(action: &str, head: &ResolvedRef, movement: &Movement<'_>) -> Self {
+        let mut before = head.values();
+        if let Movement::Switch(other) | Movement::Advance(_, other) = movement {
+            before.extend(other.values());
+        }
+        let mut after = before.clone();
+        match movement {
+            Movement::Stay => (),
+            Movement::Switch(other) => {
+                after.insert("HEAD".into(), Some(format!("ref: {}", other.target())));
+            }
+            Movement::Save(id) | Movement::Advance(id, _) | Movement::Rewrite(Some(id)) => {
+                after.insert(head.target().into(), Some(id.to_string()));
+            }
+            Movement::Rewrite(None) => {
+                after.insert(head.target().into(), None);
+            }
+        }
+        Self {
+            action: action.into(),
+            before,
+            after,
+            transition: None,
+            consumes: None,
+        }
+    }
+
+    fn update_shelf(&self, cursor: &mut Cursor, id: &str, forward: bool) -> io::Result<()> {
+        let (shelf, create) = match self.action.as_str() {
+            "shelve" => (id, forward),
+            "unshelve" => (
+                self.consumes
+                    .as_deref()
+                    .ok_or_else(|| invalid("missing shelf ID"))?,
+                !forward,
+            ),
+            _ => return Ok(()),
+        };
+        match (create, cursor.shelf.as_deref()) {
+            (true, None) => cursor.shelf = Some(shelf.to_owned()),
+            (false, Some(actual)) if actual == shelf => cursor.shelf = None,
+            _ => {
+                return Err(invalid(
+                    "shelf changed; inspect your working files before retrying",
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    fn matches(&self, repo: &Repository, values: &Values) -> io::Result<bool> {
+        for (name, expected) in values {
+            if loose_value(repo, name)? != *expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn published(&self, repo: &Repository) -> io::Result<bool> {
+        let (before, after) = self
+            .transition
+            .as_ref()
+            .ok_or_else(|| invalid("missing operation cursors"))?;
+        let current = Cursor::load(repo)?;
+        if self.matches(repo, &self.after)? && (self.before != self.after || current == *after) {
+            return Ok(true);
+        }
+        if current == *before && self.matches(repo, &self.before)? {
+            return Ok(false);
+        }
+        Err(invalid(
+            "partial or unexpected ref update; preserve both names and inspect the recovery record",
+        ))
+    }
+
+    pub(super) fn verify_published(&self, repo: &Repository, plan: &Journal) -> io::Result<()> {
+        if matches!(self.action.as_str(), "switch" | "merge")
+            && (!plan.from.is_empty() || !plan.to.is_empty())
+        {
+            verify_files(repo, &plan.new)
+        } else {
+            verify_files(repo, &plan.to)
+        }
+    }
+
+    pub(super) fn finish(&self, repo: &Repository) -> io::Result<()> {
+        let (before, after) = self
+            .transition
+            .as_ref()
+            .ok_or_else(|| invalid("missing operation cursors"))?;
+        let current = Cursor::load(repo)?;
+        if current == *after {
+            return Ok(());
+        }
+        if current != *before {
+            return Err(invalid(
+                "operation history changed; refusing to overwrite it",
+            ));
+        }
+        after.publish(repo)
+    }
+}
+
+impl Journal {
+    fn operation(&self) -> io::Result<&Details> {
+        self.op
+            .as_ref()
+            .ok_or_else(|| invalid("missing operation metadata"))
+    }
+
+    pub(super) fn record(&mut self, repo: &Repository) -> io::Result<()> {
+        let before = Cursor::load(repo)?;
+        let mut after = before.clone();
+        let bytes = self.encode()?;
+        let id = hex::encode(Sha1::digest(&bytes));
+        let name = format!("operation-{id}");
+        match write(repo, &name, &bytes, false) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && read(repo, &name)? == bytes => (),
+            result => result?,
+        }
+        self.operation()?.update_shelf(&mut after, &id, true)?;
+        after.undo.push(id);
+        after.redo.clear();
+        self.op.as_mut().unwrap().transition = Some((before, after));
+        Ok(())
+    }
+
+    fn entry(repo: &Repository, id: &str) -> io::Result<Self> {
+        let id = id
+            .parse::<ObjectId>()
+            .map_err(|_| invalid("invalid operation ID"))?;
+        let bytes = read(repo, &format!("operation-{id}"))
+            .map_err(|e| invalid(format!("cannot read local operation {id}: {e}")))?;
+        if hex::encode(Sha1::digest(&bytes)) != id.to_string() {
+            return Err(invalid("corrupt local operation"));
+        }
+        let plan = Self::decode(&bytes)?;
+        if plan.operation()?.transition.is_some() {
+            return Err(invalid("unexpected operation cursor"));
+        }
+        Ok(plan)
+    }
+
+    fn reverse(&mut self) {
+        use std::mem::swap;
+        swap(&mut self.old, &mut self.new);
+        swap(&mut self.from, &mut self.to);
+        swap(&mut self.before, &mut self.after);
+        let op = self.op.as_mut().unwrap();
+        swap(&mut op.before, &mut op.after);
+    }
+
+    pub(super) fn execute(
+        &self,
+        repo: &Repository,
+        lock: IndexLock<'_>,
+        verify: bool,
+        publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.persist(repo)?;
+        let result = (|| -> io::Result<()> {
+            self.write_files(repo)?;
+            if verify {
+                verify_files(repo, &self.new)?;
+            }
+            if self.old != self.new {
+                lock.publish(&self.old, &self.new)?;
+            }
+            publish()?;
+            self.operation()?.finish(repo)?;
+            fs::remove_file(repo.git_dir().join(JOURNAL))
+        })();
+        result.map_err(|e| io::Error::other(format!("{e}; {RECOVER}")))
+    }
+
+    fn apply_refs(&self, repo: &Repository, lock: IndexLock<'_>) -> io::Result<()> {
+        let op = self.operation()?;
+        let mut refs = Transaction::lock(repo, &op.before, &op.after)?;
+        if index::read(repo)? != self.old {
+            return Err(invalid(
+                "index changed; review cogit status before retrying",
+            ));
+        }
+        self.preflight(repo)?;
+        self.execute(repo, lock, false, || refs.publish(&op.before, &op.after))
+    }
+
+    fn summary(&self, verb: &str) -> io::Result<Vec<u8>> {
+        let op = self.operation()?;
+        let mut out = Vec::new();
+        writeln!(out, "{verb} {}", op.action)?;
+        for (name, value) in &op.after {
+            if op.before.get(name) != Some(value) {
+                writeln!(
+                    out,
+                    "  {name} -> {}",
+                    value.as_deref().unwrap_or("(absent)")
+                )?;
+            }
+        }
+        for path in self
+            .old
+            .keys()
+            .chain(self.new.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            if self.old.get(path) != self.new.get(path) {
+                writeln!(out, "  index {:?}", std::ffi::OsStr::from_bytes(path))?;
+            }
+        }
+        for path in self.paths() {
+            let action = if !self.to.contains_key(path) {
+                "remove"
+            } else if self.from.contains_key(path) {
+                "replace"
+            } else {
+                "create"
+            };
+            writeln!(out, "  {action} {:?}", std::ffi::OsStr::from_bytes(path))?;
+        }
+        Ok(out)
+    }
+}
+
+impl Workspace<'_> {
+    pub(crate) fn change_refs(self, action: &str, before: Values, after: Values) -> io::Result<()> {
+        let mut plan = Journal {
+            before: tip(&self.head),
+            after: tip(&self.head),
+            old: self.index.clone(),
+            new: self.index,
+            from: Snapshot::new(),
+            to: Snapshot::new(),
+            op: Some(Details {
+                action: action.into(),
+                before,
+                after,
+                transition: None,
+                consumes: None,
+            }),
+        };
+        plan.record(self.repo)?;
+        plan.apply_refs(self.repo, self.lock)
+    }
+}
+
+#[test]
+fn interrupted_switch_checks_files_before_finishing_the_cursor() {
+    use crate::object::{
+        blob::Blob,
+        commit::{Commit, Signature},
+        tree::Mode,
+        Object,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _) = Repository::init(dir.path()).unwrap();
+    let data = Blob::new(b"original".to_vec());
+    let entry = Tracked {
+        mode: Mode::File,
+        intent: false,
+        id: repo.objects().write_blob(&data).unwrap(),
+    };
+    let new = Snapshot::from([(b"a".to_vec(), entry)]);
+    let sig = Signature::new("Demo", "demo@example.com", "1 +0000").unwrap();
+    let tree = snapshot::write_tree(&repo, &new).unwrap();
+    let commit = Commit::new(tree, vec![], sig.clone(), sig, b"root\n".to_vec()).unwrap();
+    let id = repo.objects().write(&Object::Commit(commit)).unwrap();
+    repo.update_ref("refs/heads/topic", id, None).unwrap();
+    let head = repo.resolve_ref("HEAD").unwrap();
+    let topic = repo.resolve_ref("refs/heads/topic").unwrap();
+    let mut plan = Journal {
+        before: tip(&head),
+        after: tip(&topic),
+        old: Snapshot::new(),
+        new: new.clone(),
+        from: Snapshot::new(),
+        to: new,
+        op: Some(Details::movement(
+            "switch",
+            &head,
+            &Movement::Switch(&topic),
+        )),
+    };
+    plan.record(&repo).unwrap();
+    plan.persist(&repo).unwrap();
+    plan.write_files(&repo).unwrap();
+    IndexLock::acquire(&repo)
+        .unwrap()
+        .publish(&plan.old, &plan.new)
+        .unwrap();
+    LockedHead::acquire(&repo, &head, Some(&topic))
+        .unwrap()
+        .switch(topic.target())
+        .unwrap();
+    let a = dir.path().join("a");
+    fs::write(&a, b"post-crash edits").unwrap();
+    assert!(recover(&repo).is_err());
+    assert_eq!(fs::read(&a).unwrap(), b"post-crash edits");
+    assert!(Cursor::load(&repo).unwrap().undo.is_empty());
+    fs::rename(&a, dir.path().join("aside")).unwrap();
+    work::create(&repo, b"a", entry).unwrap();
+    recover(&repo).unwrap();
+    replay(&repo, false, false).unwrap();
+    assert_eq!(repo.resolve_ref("HEAD").unwrap(), head);
+    assert_eq!(
+        fs::read(dir.path().join("aside")).unwrap(),
+        b"post-crash edits"
+    );
+}
+
+#[test]
+fn recovery_observes_cursor_publication_for_index_only_undo() {
+    for published in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(dir.path()).unwrap();
+        let path = repo.work_tree().join("later");
+        fs::write(&path, "private").unwrap();
+        let entry = work::file(&repo, b"later").unwrap().unwrap();
+        repo.objects().write_blob(&entry.1).unwrap();
+        Workspace::begin(&repo)
+            .unwrap()
+            .stage(Snapshot::from([(b"later".to_vec(), entry.0)]), "pick")
+            .unwrap();
+        let before = Cursor::load(&repo).unwrap();
+        let mut after = before.clone();
+        let id = after.undo.pop().unwrap();
+        let mut plan = Journal::entry(&repo, &id).unwrap();
+        plan.reverse();
+        after.redo.push(id);
+        plan.op.as_mut().unwrap().transition = Some((before, after));
+        plan.persist(&repo).unwrap();
+        IndexLock::acquire(&repo)
+            .unwrap()
+            .publish(&plan.old, &plan.new)
+            .unwrap();
+        if published {
+            plan.operation().unwrap().finish(&repo).unwrap();
+        }
+        recover(&repo).unwrap();
+        assert_eq!(index::read(&repo).unwrap().is_empty(), published);
+        replay(&repo, published, false).unwrap();
+        assert_ne!(index::read(&repo).unwrap().is_empty(), published);
+        assert_eq!(fs::read(path).unwrap(), b"private");
+    }
+}
+
+/// One repository-local shelf. Only tracked paths are candidates for removal;
+/// a forgotten path that still exists must not be read into the shelf.
+pub fn shelve(repo: &Repository) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    if Cursor::load(repo)?.shelf.is_some() {
+        return Err(invalid("shelf occupied; run cogit unshelve first"));
+    }
+    let head = snapshot::from_tip(repo, ws.head.id)?;
+    let mut from = Snapshot::new();
+    let mut to = Snapshot::new();
+    for path in ws.index.keys().chain(head.keys()).collect::<BTreeSet<_>>() {
+        let original = head.get(path).copied();
+        let current = if ws.index.contains_key(path) {
+            work::file(repo, path)?
+        } else {
+            None
+        };
+        if current.as_ref().map(|p| p.0) == original {
+            continue;
+        }
+        if let Some((entry, blob)) = current {
+            repo.objects().write_blob(&blob)?;
+            from.insert(path.clone(), entry);
+        }
+        if let Some(saved) = original {
+            to.insert(path.clone(), saved);
+        }
+    }
+    if from.is_empty() && to.is_empty() && ws.index == head {
+        return Err(invalid(
+            "no tracked changes to shelve; use cogit track for new files",
+        ));
+    }
+    for entry in ws.index.values() {
+        repo.objects().read_blob(&entry.id)?;
+    }
+    ws.apply(head, from, to, Movement::Stay, "shelve")
+}
+
+pub fn unshelve(repo: &Repository) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    let id = Cursor::load(repo)?
+        .shelf
+        .ok_or_else(|| invalid("no shelf; run cogit shelve first"))?;
+    let mut plan = Journal::entry(repo, &id)?;
+    if plan.operation()?.action != "shelve"
+        || plan.operation()?.after != ws.head.values()
+        || plan.new != ws.index
+    {
+        return Err(invalid(
+            "shelf needs the original branch, save and index; return to that state before retrying",
+        ));
+    }
+    plan.reverse();
+    let op = plan.op.as_mut().unwrap();
+    op.action = "unshelve".into();
+    op.consumes = Some(id);
+    plan.preflight(repo)?;
+    for entry in plan.new.values() {
+        repo.objects().read_blob(&entry.id)?;
+    }
+    plan.record(repo)?;
+    plan.apply_refs(repo, ws.lock)
+}
+
+pub fn replay(repo: &Repository, redo: bool, preview: bool) -> io::Result<Vec<u8>> {
+    let _guard = guard(repo, false)?;
+    let before = Cursor::load(repo)?;
+    let mut after = before.clone();
+    let verb = if redo { "redo" } else { "undo" };
+    let (src, dst) = if redo {
+        (&mut after.redo, &mut after.undo)
+    } else {
+        (&mut after.undo, &mut after.redo)
+    };
+    let id = src.pop().ok_or_else(|| {
+        invalid(format!(
+            "nothing to {verb}; use cogit status to inspect your work"
+        ))
+    })?;
+    let mut plan = Journal::entry(repo, &id)?;
+    dst.push(id.clone());
+    plan.operation()?.update_shelf(&mut after, &id, redo)?;
+    if !redo {
+        plan.reverse();
+    }
+    let summary = plan.summary(verb)?;
+    if preview {
+        return Ok(summary);
+    }
+    for entry in plan.new.values() {
+        repo.objects().read_blob(&entry.id)?;
+    }
+    plan.op.as_mut().unwrap().transition = Some((before, after));
+    plan.apply_refs(repo, IndexLock::acquire(repo)?)?;
+    Ok(summary)
+}

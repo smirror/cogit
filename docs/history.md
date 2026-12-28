@@ -23,7 +23,9 @@ Use `cogit show <revision>` to inspect another commit. A root commit is compared
 
 ## Resolve a name
 
-`rev-parse` (`rev`), `log` (`history`), `show`, `ls-tree`, and `cat-file` accept full 40-digit hexadecimal IDs, `HEAD`, local branch names, or full names beginning with `refs/`. Abbreviated IDs and revision expressions such as `HEAD~1` are not supported.
+`rev-parse` (`rev`), `log` (`history`), `show`, `ls-tree`, and `cat-file` accept full 40-digit hexadecimal IDs, `HEAD`, local branch names, [lightweight tags](branches.md), or full names beginning with `refs/`. Abbreviated IDs and revision expressions such as `HEAD~1` are not supported.
+
+`cogit log --graph [start]` draws one line per commit. `*` marks a save and `|` marks a continuing line of history. A merge opens lanes for its parents. Shared ancestors appear once, after their children. Use `cogit cat -p <id>` to check the exact parent IDs.
 
 `log [start]` defaults to `HEAD`. It walks parents breadth-first in recorded order and prints each shared ancestor once. This is not necessarily date order or Git's default ordering. `--oneline` prints the full ID and the first message line. Missing or corrupt parents are errors, not the end of history.
 
