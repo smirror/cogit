@@ -17,6 +17,20 @@ use std::process::ExitCode;
 enum Command {
     /// Initialize or repair .cogit in the current directory.
     Init,
+    /// Stage selected paths, including deletions. Use -A for the whole repository.
+    Add {
+        #[arg(short = 'A', long)]
+        all: bool,
+        #[arg(required_unless_present = "all")]
+        paths: Vec<PathBuf>,
+    },
+    /// Remove unchanged tracked files and stage their deletion.
+    Rm {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Store a tree made only from the index and print its ID.
+    WriteTree,
     /// Inspect paths in the staging area (index).
     LsFiles {
         /// Include mode, object ID and stage.
@@ -110,6 +124,19 @@ struct CatFileModeArgs {
 fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
+        Command::Add { paths, .. } => {
+            cogit::stage::add(&Repository::discover(".")?, &paths)?;
+            Ok(Vec::new())
+        }
+        Command::Rm { paths } => {
+            cogit::stage::rm(&Repository::discover(".")?, &paths)?;
+            Ok(Vec::new())
+        }
+        Command::WriteTree => {
+            let repo = Repository::discover(".")?;
+            let id = cogit::snapshot::write_tree(&repo, &cogit::index::read(&repo)?)?;
+            Ok(format!("{id}\n").into_bytes())
+        }
         Command::LsFiles { stage, nul } => {
             let entries = cogit::index::read(&Repository::discover(".")?)?;
             cogit::index::listing(&entries, stage, nul)
