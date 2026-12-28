@@ -1,9 +1,11 @@
 pub mod blob;
+pub mod commit;
 pub mod id;
 pub mod store;
 pub mod tree;
 
 use blob::Blob;
+use commit::Commit;
 pub use id::ObjectId;
 use sha1::{Digest, Sha1};
 use std::io;
@@ -13,6 +15,7 @@ use tree::Tree;
 pub enum Object {
     Blob(Blob),
     Tree(Tree),
+    Commit(Commit),
 }
 
 impl Object {
@@ -20,6 +23,7 @@ impl Object {
         match self {
             Self::Blob(_) => "blob",
             Self::Tree(_) => "tree",
+            Self::Commit(_) => "commit",
         }
     }
 
@@ -27,6 +31,7 @@ impl Object {
         match self {
             Self::Blob(blob) => blob.size(),
             Self::Tree(tree) => tree.encode().len(),
+            Self::Commit(commit) => commit.encode().len(),
         }
     }
 
@@ -34,6 +39,7 @@ impl Object {
         match self {
             Self::Blob(blob) => blob.as_bytes(),
             Self::Tree(tree) => frame(self.kind(), &tree.encode()),
+            Self::Commit(commit) => frame(self.kind(), &commit.encode()),
         }
     }
 
@@ -56,6 +62,7 @@ impl Object {
         match kind {
             b"blob" => Ok(Self::Blob(Blob::new(raw.split_off(end + 1)))),
             b"tree" => Tree::decode(&raw[end + 1..]).map(Self::Tree),
+            b"commit" => Commit::decode(&raw[end + 1..]).map(Self::Commit),
             _ => Err(invalid("unsupported Git object type")),
         }
     }

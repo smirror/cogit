@@ -6,9 +6,13 @@ use std::io::{self, Read};
 
 pub fn ls_tree(id: &ObjectId, nul: bool) -> io::Result<Vec<u8>> {
     let store = ObjectStore::new(Repository::discover(".")?.git_dir().join("objects"));
-    match store.read(id)? {
+    let object = match store.read(id)? {
+        Object::Commit(commit) => store.read(&commit.tree())?,
+        other => other,
+    };
+    match object {
         Object::Tree(tree) => tree.listing(nul),
-        _ => Err(invalid("ls-tree expects a tree ID")),
+        _ => Err(invalid("ls-tree expects a tree or commit ID")),
     }
 }
 

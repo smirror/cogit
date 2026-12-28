@@ -19,6 +19,7 @@ pub fn cat_file(object_id: &ObjectId, mode: CatFileMode) -> io::Result<Vec<u8>> 
         CatFileMode::Pretty => match object {
             Object::Blob(blob) => Ok(blob.content().to_vec()),
             Object::Tree(tree) => tree.listing(false),
+            Object::Commit(commit) => Ok(commit.encode()),
         },
     }
 }

@@ -27,6 +27,16 @@ enum Command {
     /// Inspect a stored Git object.
     #[command(visible_alias = "cat")]
     CatFile(CatFileArgs),
+    /// Store a commit without moving HEAD. Set GIT_AUTHOR_* and GIT_COMMITTER_* first.
+    CommitTree {
+        tree: ObjectId,
+        /// Parent commit ID (repeat in order for multiple parents).
+        #[arg(short = 'p')]
+        parents: Vec<ObjectId>,
+        /// Message paragraph (repeatable); without -m, read exact bytes on stdin.
+        #[arg(short = 'm')]
+        messages: Vec<String>,
+    },
     /// List a tree's direct children (mode, type, ID and name).
     #[command(visible_alias = "ls")]
     LsTree {
@@ -61,7 +71,7 @@ struct CatFileModeArgs {
     /// Show the uncompressed object size in bytes.
     #[arg(short = 's')]
     size: bool,
-    /// Print raw blob contents or list a tree's entries.
+    /// Print a blob or commit verbatim, or list a tree's entries.
     #[arg(short = 'p')]
     pretty: bool,
 }
@@ -71,6 +81,14 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
         Command::HashObject { write, file } => {
             Ok(format!("{}\n", cmd::hash_object::hash_object(&file, write)?).into_bytes())
+        }
+        Command::CommitTree {
+            tree,
+            parents,
+            messages,
+        } => {
+            let id = cmd::commit_tree::commit_tree(tree, parents, messages)?;
+            Ok(format!("{id}\n").into_bytes())
         }
         Command::LsTree { tree, nul } => cmd::tree::ls_tree(&tree, nul),
         Command::MkTree { nul } => Ok(format!("{}\n", cmd::tree::mk_tree(nul)?).into_bytes()),
