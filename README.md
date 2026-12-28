@@ -4,7 +4,7 @@ Rust で Git の内部構造を学ぶための小さな VCS です。ファイ�
 
 ## 試す
 
-rustup と Git を用意し、リポジトリ直下で実行します。各例は一時ディレクトリで完結し、本家 Git にも管理ディレクトリを明示します。まず A をステージし、B に編集してから `save` してみましょう。`save` は `commit` と同じ操作で、ファイル全体を自動でステージすることはありません。
+macOS または Linux で rustup と Git を用意し、リポジトリ直下で実行します。各例は一時ディレクトリで完結し、本家 Git にも管理ディレクトリを明示します。まず A をステージし、B に編集してから `save` してみましょう。`save` は `commit` と同じ操作で、ファイル全体を自動でステージすることはありません。
 
 ```sh
 cargo build --locked
@@ -40,7 +40,8 @@ cargo build --locked
   rm note                        # 実験用の追跡ファイルを消して復元を試す
   "$cogit" restore note
   test "$(cat note)" = B
-  test -z "$("$cogit" status)"
+  remaining=$("$cogit" status)
+  test -z "$remaining"
   git --git-dir=.cogit --work-tree=. fsck --full --strict
 )
 ```
@@ -50,7 +51,7 @@ cargo build --locked
 ### 操作の境界
 
 - `add <path...>` は指定したファイル・ディレクトリの変更と削除をステージします。`add -A` はリポジトリ全体が対象です。`ls-files --stage` で index の中身を、`write-tree` でステージした Tree の ID を確認できます。`rm <path...>` は変更のない追跡ファイルだけを削除し、削除をステージします。
-- `commit -m <message>`（`save`）は現在の index から作成します。名前・メールの未設定、空メッセージ、ステージ差分なしはエラーです。`commit` 自体は作業ファイルを書き換えません。
+- `commit -m <message>`（`save`）は現在の index から作成します。名前・メールの未設定、空メッセージ、ステージ差分なしはエラーです。`cogit commit --help` で必要な環境変数を確認できます。`commit` 自体は作業ファイルを書き換えません。
 - `branch` は一覧表示、`branch <name>` は現在位置に作成するだけです。`switch <name>` と `merge <name>` は、ステージ済み・未ステージの変更や未追跡ファイルの上書きがあれば拒否します。`merge` は早送りか、共通祖先から別々のパスを変更した場合の2親Commitに限ります。
 - `restore <path>` は **index から** 消えた追跡ファイルを戻します。編集済みならまず `diff` で確認し、別途バックアップします。破棄してよいときだけ `hash <path>` で調べた現在の ID を `restore --expect <id> <path>` に渡します。未追跡ファイルは削除しません。
 - 中断したら新たな書込みを止め、[復旧手順と学習資料](docs/e3-e4.md) を確認してください。全ファイルが一度に切り替わるわけではありません。
@@ -112,7 +113,7 @@ cargo build --locked
 
 | 項目 | 現在（E4） | 対象外 |
 |---|---|---|
-| OS・ファイル名 | macOS / Linux。パスは OS の表現のまま扱い、Linux では非 UTF-8 名もテスト対象 | Windows は対象外 |
+| OS・ファイル名 | macOS / Linux。作業パスは各要素255バイト以内、最大128要素。macOS の作業パスは UTF-8、Linux では非 UTF-8 名も扱う | Windows は対象外 |
 | ファイル内容 | 任意のバイト列を扱う Blob | filters・LFS は対象外 |
 | 実行権限・symlink | Tree に `100644`、`100755`、ディレクトリ `40000` を記録。Blob の ID は権限に依存しない | symlink・submodule・予約名 `.git`／`.cogit` は拒否 |
 | オブジェクト | SHA-1、Blob・Tree・Commit、zlib loose object。各本体の上限は 128 MiB | SHA-256・pack・GC は対象外 |
@@ -128,7 +129,7 @@ cargo build --locked
 
 ## 開発・検証
 
-Rust 1.95.0 と必要なコンポーネントを `rust-toolchain.toml`、依存関係を `Cargo.lock` で固定しています。CI と同じ検査は次のとおりです。
+Rust 1.101.0 と必要なコンポーネントを `rust-toolchain.toml`、依存関係を `Cargo.lock` で固定しています。CI と同じ検査は次のとおりです。README の例を自動実行するには Python 3 も必要です。
 
 ```sh
 cargo fmt --all -- --check

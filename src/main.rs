@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Start: init → add <path> → diff --cached → save -m <message> → status → log.\nOnly staged changes go into a commit. See README.md for identity setup.\nOnly listed commands are currently implemented."
+    after_help = "Start: init → add <path> → diff --cached → save -m <message> → status → log.\nOnly staged changes go into a commit. Run 'cogit commit --help' for identity setup.\nOnly listed commands are currently implemented."
 )]
 enum Command {
     /// Initialize or repair .cogit in the current directory.
@@ -45,7 +45,10 @@ enum Command {
         paths: Vec<PathBuf>,
     },
     /// Record staged changes only; requires author and committer identities.
-    #[command(visible_alias = "save")]
+    #[command(
+        visible_alias = "save",
+        after_help = "Set GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL\nin your environment (see README.md for an example).\n\nStage files with 'cogit add <path>' and review with 'cogit diff --cached'.\n'cogit save -m <message>' is identical to 'cogit commit -m <message>'.\nEdits made after staging stay in the worktree and are not recorded."
+    )]
     Commit {
         #[arg(short = 'm', long)]
         message: String,

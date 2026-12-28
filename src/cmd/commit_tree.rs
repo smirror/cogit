@@ -65,7 +65,7 @@ fn identity(role: &str, now: u64) -> io::Result<Signature> {
         let variable = format!("GIT_{role}_{key}");
         env::var(&variable).map_err(|_| {
             input(format!(
-                "set {variable} to a UTF-8 value before using commit-tree"
+                "set {variable} to a UTF-8 value; see 'cogit commit --help' for identity setup"
             ))
         })
     };

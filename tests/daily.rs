@@ -68,6 +68,37 @@ fn save_records_only_the_index_and_git_agrees_on_both_diffs() {
 }
 
 #[test]
+fn save_and_commit_share_setup_guidance_and_staged_results() {
+    let mut outcomes = Vec::new();
+    for command in ["commit", "save"] {
+        let s = Sandbox::new();
+        let help = String::from_utf8(success(s.cogit().args([command, "--help"]))).unwrap();
+        assert!(help.contains("GIT_AUTHOR_NAME") && help.contains("GIT_COMMITTER_EMAIL"));
+        assert!(help.contains("diff --cached"));
+        success(s.cogit().arg("init"));
+        fs::write(s.work.join("note"), b"A").unwrap();
+        success(s.cogit().args(["add", "note"]));
+        fs::write(s.work.join("note"), b"B").unwrap();
+        let commit = || {
+            let mut c = s.cogit();
+            c.args([command, "-m", "record A"]);
+            c
+        };
+        let missing = commit().env_remove("GIT_AUTHOR_NAME").output().unwrap();
+        assert!(!missing.status.success() && missing.stdout.is_empty());
+        let message = String::from_utf8(missing.stderr).unwrap();
+        assert!(message.contains("GIT_AUTHOR_NAME") && message.contains("cogit commit --help"));
+        assert!(!s.work.join(".cogit/refs/heads/main").exists());
+        let id = success(&mut commit());
+        assert_eq!(success(s.git().args(["show", "HEAD:note"])), b"A");
+        assert_eq!(success(s.cogit().arg("st")), b" M note\n");
+        assert_eq!(fs::read(s.work.join("note")).unwrap(), b"B");
+        outcomes.push((missing.status.code(), message, id));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
+#[test]
 fn missing_identity_empty_message_and_busy_locks_preserve_staged_and_working_bytes() {
     let s = Sandbox::new();
     success(s.cogit().arg("init"));
