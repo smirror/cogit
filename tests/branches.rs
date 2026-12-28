@@ -115,6 +115,72 @@ fn dirty_untracked_symlink_and_locked_switch_change_nothing() {
     reject();
 }
 
+// Build the target without creating any of its paths on the host filesystem.
+fn native_branch(s: &Sandbox, parts: &[&str]) {
+    let mut id = success(s.git().args(["rev-parse", "HEAD:a"]));
+    let mut kind = "100644 blob";
+    for name in parts.iter().rev() {
+        let oid = std::str::from_utf8(&id).unwrap().trim();
+        id = success_with_input(
+            s.git().arg("mktree"),
+            format!("{kind} {oid}\t{name}\n").as_bytes(),
+        );
+        kind = "040000 tree";
+    }
+    let tree = std::str::from_utf8(&id).unwrap().trim();
+    let commit = success(
+        s.git()
+            .args(["commit-tree", tree, "-p", "HEAD", "-m", "native target"]),
+    );
+    fs::write(s.work.join(".cogit/refs/heads/incoming"), commit).unwrap();
+}
+
+#[test]
+fn preflight_checks_every_component_even_below_missing_parents() {
+    let s = setup();
+    let w = &s.work;
+    let limit = "x".repeat(255);
+    let long = "x".repeat(256);
+    let before = state(&s);
+    let incoming = w.join("fresh");
+    for parts in [
+        vec!["fresh", long.as_str()],
+        vec!["fresh", &long, "leaf"],
+        vec!["fresh", "sub", &long],
+    ] {
+        native_branch(&s, &parts);
+        for command in ["switch", "merge"] {
+            failure(s.cogit().args([command, "incoming"]));
+            assert!(
+                !incoming.exists(),
+                "preflight created a parent during {command}"
+            );
+            assert_eq!(state(&s), before);
+            assert!(!w.join(".cogit/worktree-recovery").exists());
+            assert!(success(s.cogit().arg("status")).is_empty());
+        }
+    }
+    // The same path at the supported boundary is valid, but neither identical
+    // nor conflicting user content gives permission to replace it.
+    native_branch(&s, &["fresh", &limit]);
+    fs::create_dir(&incoming).unwrap();
+    let file = incoming.join(&limit);
+    for bytes in [b"main\n".as_slice(), b"user bytes"] {
+        fs::write(&file, bytes).unwrap();
+        failure(s.cogit().args(["switch", "incoming"]));
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(state(&s), before);
+        assert!(!w.join(".cogit/worktree-recovery").exists());
+    }
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&incoming).unwrap();
+    success(s.cogit().args(["switch", "incoming"]));
+    assert_eq!(fs::read(&file).unwrap(), b"main\n");
+    success(s.cogit().args(["switch", "main"]));
+    assert_eq!(state(&s), before);
+    success(s.git().args(["fsck", "--full"]));
+}
+
 #[test]
 fn unsafe_native_tree_does_not_escape_or_start_a_checkout() {
     let s = setup();

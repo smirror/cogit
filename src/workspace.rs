@@ -218,6 +218,9 @@ impl Journal {
     fn preflight(&self, repo: &Repository) -> io::Result<()> {
         for snapshot in [&self.from, &self.to, &self.new] {
             index::validate(snapshot)?;
+            for path in snapshot.keys() {
+                work::validate_target(path)?;
+            }
         }
         for file in self.from.values().chain(self.to.values()) {
             repo.objects().read_blob(&file.id)?;
@@ -326,7 +329,19 @@ pub fn recover(repo: &Repository) -> io::Result<&'static str> {
         let mut ambiguous = Vec::new();
         for path in plan.paths() {
             let was = plan.from.get(path).copied();
-            let now = current(repo, path)?;
+            let now = match current(repo, path) {
+                // Older journals could contain an unrepresentable destination
+                // below a missing parent. With no preimage there is nothing to
+                // restore there. Leave that path entirely untouched.
+                Err(e)
+                    if was.is_none()
+                        && e.raw_os_error()
+                            == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error()) =>
+                {
+                    continue
+                }
+                other => other?,
+            };
             if now == was {
                 continue;
             }
@@ -392,6 +407,36 @@ mod tests {
             to: new.clone(),
             old,
             new,
+        }
+    }
+
+    #[test]
+    fn recovery_handles_legacy_overlong_destinations_without_discarding_preimages() {
+        for path in [
+            format!("fresh/{}", "x".repeat(256)),
+            format!("fresh/{}/leaf", "y".repeat(256)),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (repo, _) = Repository::init(root.path()).unwrap();
+            let mut p = plan(&repo);
+            let entry = p.new[b"a".as_slice()];
+            p.new = Snapshot::from([(path.into_bytes(), entry)]);
+            p.to = p.new.clone();
+            assert!(p.preflight(&repo).is_err());
+            assert!(!root.path().join("fresh").exists());
+            // Simulate the old version stopping after unlink and mkdir.
+            p.persist(&repo).unwrap();
+            fs::remove_file(root.path().join("old")).unwrap();
+            fs::create_dir(root.path().join("fresh")).unwrap();
+            let user = root.path().join("fresh/notes");
+            fs::write(&user, b"keep").unwrap();
+            recover(&repo).unwrap();
+            verify_files(&repo, &p.old).unwrap();
+            assert_eq!(index::read(&repo).unwrap(), p.old);
+            assert_eq!(tip(&repo.resolve_ref("HEAD").unwrap()), p.before);
+            assert_eq!(fs::read(user).unwrap(), b"keep");
+            assert!(!repo.git_dir().join(JOURNAL).exists());
+            Workspace::begin(&repo).unwrap();
         }
     }
 

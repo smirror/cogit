@@ -59,14 +59,44 @@ fn root(repo: &Repository) -> io::Result<File> {
     .into())
 }
 
-fn parent<'a>(repo: &Repository, path: &'a [u8], create: bool) -> io::Result<(File, &'a [u8])> {
+// Tree/index codecs may carry names that the worktree cannot represent.
+// Check the entire suffix before we can return ENOENT or create any directory.
+pub(crate) fn validate_target(path: &[u8]) -> io::Result<()> {
     validate_path(path)?;
+    for (depth, part) in path.split(|&b| b == b'/').enumerate() {
+        if part.len() > 255 {
+            return Err(Errno::NAMETOOLONG.into());
+        }
+        if depth >= MAX_DEPTH {
+            return Err(invalid("worktree nesting limit exceeded"));
+        }
+        #[cfg(target_os = "macos")]
+        if std::str::from_utf8(part).is_err() {
+            return Err(invalid("worktree filenames must be UTF-8 on macOS"));
+        }
+    }
+    Ok(())
+}
+
+fn parent<'a>(repo: &Repository, path: &'a [u8], create: bool) -> io::Result<(File, &'a [u8])> {
+    validate_target(path)?;
     let mut dir = root(repo)?;
     let mut parts = path.split(|&c| c == b'/');
     let name = parts.next_back().unwrap();
-    for part in parts {
+    while let Some(part) = parts.next() {
         let open = || at::openat(&dir, part, READ | OFlags::DIRECTORY, at::Mode::empty());
         dir = match open() {
+            Err(Errno::NOENT) if !create => {
+                // Probe the remaining names on the destination filesystem, not
+                // just against the portable limit. Never follow or open a link.
+                for component in parts.chain(std::iter::once(name)) {
+                    match at::statat(&dir, component, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(_) | Err(Errno::NOENT) => (),
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                return Err(Errno::NOENT.into());
+            }
             Err(Errno::NOENT) if create => {
                 at::mkdirat(&dir, part, at::Mode::from_raw_mode(0o777))?;
                 open()?
