@@ -206,6 +206,28 @@ fn cat_file_reports_type_and_size_and_prints_blob_bytes_exactly() {
     );
 }
 
+#[test]
+fn cat_file_rejects_a_blob_with_a_truncated_zlib_checksum() {
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    fs::write(s.work.join("blob"), b"the object body remains intact").unwrap();
+    let oid = String::from_utf8(success(s.cogit().args(["hash-object", "-w", "blob"])))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let path = s
+        .work
+        .join(".cogit/objects")
+        .join(&oid[..2])
+        .join(&oid[2..]);
+    let mut compressed = fs::read(&path).unwrap();
+    assert!(compressed.len() > 4);
+    compressed.truncate(compressed.len() - 4);
+    fs::write(path, compressed).unwrap();
+
+    failure(s.cogit().args(["cat-file", "-p", &oid]));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn hash_object_accepts_non_utf8_file_names() {
