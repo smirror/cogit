@@ -41,6 +41,8 @@ pub fn commit_tree(
             }
         }
     }
+    // Validate only on creation. Decoding existing objects must never recode bytes.
+    validate_git_text(&message)?;
     let commit = Commit::new(tree, parents, author, committer, message)?;
     store.write(&Object::Commit(commit))
 }
@@ -56,10 +58,19 @@ fn identity(role: &str, now: u64) -> io::Result<Signature> {
     };
     let name = required("NAME")?;
     let email = required("EMAIL")?;
+    validate_git_text(name.as_bytes())?;
+    validate_git_text(email.as_bytes())?;
     let date = match env::var(format!("GIT_{role}_DATE")) {
         Err(env::VarError::NotPresent) => format!("{now} +0000"),
         Err(_) => return Err(input("invalid Git date encoding")),
         Ok(value) => match DateTime::parse_from_rfc3339(&value) {
+            // Chrono represents :60 as :59 plus at least one billion nanoseconds.
+            // timestamp() alone would silently map it to the preceding second.
+            Ok(date) if date.timestamp_subsec_nanos() >= 1_000_000_000 => {
+                return Err(input(format!(
+                    "GIT_{role}_DATE: unsupported leap second; use seconds 00–59"
+                )));
+            }
             Ok(date) => format!("{} {}", date.timestamp(), date.format("%z")),
             Err(_) => value.strip_prefix('@').unwrap_or(&value).to_owned(),
         },
@@ -77,6 +88,21 @@ fn identity(role: &str, now: u64) -> io::Result<Signature> {
 // (e.g. "Alice Jr.") and punctuation inside a name are significant.
 fn ident_field(value: &str) -> &str {
     value.trim_matches([' ', '\t', '"', '\'', ',', ':', ';', '\\'])
+}
+
+// Git can recode invalid UTF-8 and Unicode noncharacters in new commits.
+// Reject these inputs rather than writing a different identity or message.
+fn validate_git_text(bytes: &[u8]) -> io::Result<()> {
+    let text = std::str::from_utf8(bytes).map_err(|_| input("commit-tree requires UTF-8 text"))?;
+    if text
+        .chars()
+        .any(|c| matches!(c, '\u{fdd0}'..='\u{fdef}') || (c as u32 & 0xffff) >= 0xfffe)
+    {
+        return Err(input(
+            "commit-tree requires UTF-8 text without Unicode noncharacters",
+        ));
+    }
+    Ok(())
 }
 
 fn input(message: impl Into<String>) -> io::Error {

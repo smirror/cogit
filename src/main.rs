@@ -55,7 +55,7 @@ enum Command {
         /// Parent commit ID (repeat in order for multiple parents).
         #[arg(short = 'p')]
         parents: Vec<ObjectId>,
-        /// Message paragraph (repeatable); without -m, read exact bytes on stdin.
+        /// UTF-8 paragraph (repeatable); without -m, preserve UTF-8 stdin including newlines.
         #[arg(short = 'm')]
         messages: Vec<String>,
     },

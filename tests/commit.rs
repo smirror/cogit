@@ -163,6 +163,99 @@ fn generated_identities_match_git_without_rewriting_stored_headers() {
     );
 }
 
+fn object_files(s: &Sandbox) -> std::collections::BTreeSet<std::path::PathBuf> {
+    std::fs::read_dir(s.work.join(".cogit/objects"))
+        .unwrap()
+        .flat_map(|dir| std::fs::read_dir(dir.unwrap().path()).unwrap())
+        .map(|file| file.unwrap().path())
+        .collect()
+}
+
+#[test]
+fn new_messages_must_be_git_utf8_but_stored_bytes_are_preserved() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    let tree = success_with_input(s.cogit().arg("mktree"), b"");
+    let tree = std::str::from_utf8(&tree).unwrap().trim();
+    let args = ["commit-tree", tree];
+    let valid = "日本語\n\n📁".as_bytes();
+    assert_eq!(
+        success_with_input(s.cogit().args(args), valid),
+        success_with_input(s.git().args(args), valid)
+    );
+    let before = object_files(&s);
+    for msg in [
+        b"bad\xff".as_slice(),
+        b"\x80",
+        b"\xf0\x9f",
+        "\u{ffff}".as_bytes(),
+        "\u{1fffe}".as_bytes(),
+    ] {
+        let mut child = s
+            .cogit()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(msg).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{msg:?}: {result:?}"
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains("UTF-8"));
+        assert_eq!(object_files(&s), before);
+    }
+    failure(s.cogit().args(["commit-tree", tree, "-m", "\u{fffe}"]));
+    failure(
+        s.cogit()
+            .args(["commit-tree", tree, "-m", "test"])
+            .env("GIT_AUTHOR_NAME", "A\u{ffff}"),
+    );
+    // Write an existing Git object directly, bypassing commit-tree's recoding.
+    let mut raw =
+        format!("tree {tree}\nauthor A <a@b> 1 +0000\ncommitter B <b@c> 2 +0000\n\n").into_bytes();
+    raw.extend_from_slice(b"preserve\xff");
+    let id = success_with_input(
+        s.git()
+            .args(["hash-object", "-w", "-t", "commit", "--stdin"]),
+        &raw,
+    );
+    let id = std::str::from_utf8(&id).unwrap().trim();
+    assert_eq!(success(s.cogit().args(["cat-file", "-p", id])), raw);
+}
+
+#[test]
+fn reject_leap_seconds_instead_of_aliasing_the_preceding_second() {
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    let tree = success_with_input(s.cogit().arg("mktree"), b"");
+    let tree = std::str::from_utf8(&tree).unwrap().trim();
+    let args = ["commit-tree", tree, "-m", "timestamp"];
+    for role in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
+        let good = "2000-01-02T03:04:59Z";
+        assert_eq!(
+            success(s.cogit().args(args).env(role, good)),
+            success(s.git().args(args).env(role, good))
+        );
+        let before = object_files(&s);
+        for date in [
+            "2000-01-02T03:04:60Z",
+            "2000-01-02T03:04:60.1+05:30",
+            "2000-01-02T03:04:61Z",
+            "2000-02-30T03:04:59Z",
+            "invalid",
+        ] {
+            failure(s.cogit().args(args).env(role, date));
+            assert_eq!(object_files(&s), before);
+        }
+    }
+}
+
 #[test]
 fn malformed_headers_dates_and_ids_never_change_identity_silently() {
     for bad in [
