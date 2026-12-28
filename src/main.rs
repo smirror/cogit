@@ -24,6 +24,17 @@ enum Command {
         #[arg(required_unless_present = "all")]
         paths: Vec<PathBuf>,
     },
+    /// List local branches, or create one at HEAD without switching.
+    Branch { name: Option<String> },
+    /// Select a local branch. Requires a clean index and tracked files.
+    Switch { name: String },
+    /// Restore a named tracked file from the index; never removes untracked files.
+    Restore {
+        /// For edited files, approve the exact current blob ID after reviewing diff.
+        #[arg(long)]
+        expect: Option<ObjectId>,
+        path: PathBuf,
+    },
     /// Recover files and index after an interrupted worktree operation.
     Recover,
     /// Remove unchanged tracked files and stage their deletion.
@@ -144,6 +155,24 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
         Command::Add { paths, .. } => {
             cogit::stage::add(&Repository::discover(".")?, &paths)?;
+            Ok(Vec::new())
+        }
+        Command::Branch { name } => {
+            let repo = Repository::discover(".")?;
+            match name {
+                Some(name) => {
+                    cogit::branch::create(&repo, &name)?;
+                    Ok(Vec::new())
+                }
+                None => Ok(cogit::branch::list(&repo)?.into_bytes()),
+            }
+        }
+        Command::Switch { name } => {
+            cogit::branch::switch(&Repository::discover(".")?, &name)?;
+            Ok(format!("Switched to {name}\n").into_bytes())
+        }
+        Command::Restore { path, expect } => {
+            cogit::workspace::restore(&Repository::discover(".")?, &path, expect)?;
             Ok(Vec::new())
         }
         Command::Recover => {

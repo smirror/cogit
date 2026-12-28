@@ -146,6 +146,41 @@ impl<'a> Workspace<'a> {
     }
 }
 
+/// Restore exactly one index path. Dirty content needs explicit approval of
+/// its current ID and is backed up as a blob for interrupted-operation recovery.
+pub fn restore(
+    repo: &Repository,
+    input: &std::path::Path,
+    expected: Option<ObjectId>,
+) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    let path = work::relative(repo, input)?;
+    let target = *ws
+        .index
+        .get(&path)
+        .ok_or_else(|| invalid("restore requires a tracked index path"))?;
+    let mut from = Snapshot::new();
+    match work::file(repo, &path)? {
+        Some((actual, blob)) => {
+            if expected.is_some_and(|id| id != actual.id) {
+                return Err(invalid("file changed; review diff and check hash again"));
+            }
+            if actual == target {
+                return Ok(());
+            }
+            if expected.is_none() {
+                return Err(invalid(format!("modified file; review diff and back it up, then use restore --expect {} <path>",actual.id)));
+            }
+            repo.objects().write_blob(&blob)?;
+            from.insert(path.clone(), actual);
+        }
+        None if expected.is_some() => return Err(invalid("expected file is now missing")),
+        None => (),
+    }
+    let next = ws.index.clone();
+    ws.apply(next, from, Snapshot::from([(path, target)]), Movement::Stay)
+}
+
 fn tip(head: &ResolvedRef) -> String {
     format!(
         "{} {}",
