@@ -25,6 +25,30 @@ while another writer might be active.
   programs are not undo steps. A successful new recorded operation after undo
   clears redo. Never rewrite a branch that others rely on.
 
+## Set work aside
+
+```sh
+cogit shelve
+cogit switch review
+# Inspect or save work on review, then return.
+cogit switch main
+cogit unshelve
+```
+
+There is **one shelf per repository**. `shelve` restores the last save (or an
+empty tree before the first save). It preserves tracked additions, edits,
+executable bits, deletions, pending registrations and picks. It doesn't capture
+untracked files. If you used `forget` but left the file in place, move it aside
+first: restoring the saved path over that file would be unsafe.
+
+Return to the original branch, tip and index before `unshelve`. If a path is
+occupied or modified, the shelf stays available. Back up the new work and move
+conflicting files aside or restore their expected state, then retry. A successful
+restore consumes the shelf. Both commands are undoable: undoing `unshelve` puts
+the work back on the shelf; undoing `shelve` returns it to your worktree.
+
+## Storage and interruptions
+
 The repository-wide stacks survive process exit. `.cogit/operations` is a
 checksummed cursor over immutable `operation-<id>` files. A record stores both
 sets of refs and four Git index snapshots (old/new index and file pre/postimages).

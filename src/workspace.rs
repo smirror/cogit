@@ -13,8 +13,8 @@ use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 
 mod operations;
-pub use operations::replay;
 use operations::Details;
+pub use operations::{replay, shelve, unshelve};
 
 const JOURNAL: &str = "worktree-recovery";
 const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";

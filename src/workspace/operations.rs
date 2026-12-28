@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 struct Cursor {
     undo: Vec<String>,
     redo: Vec<String>,
+    shelf: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub(super) struct Details {
     before: Values,
     after: Values,
     transition: Option<(Cursor, Cursor)>,
+    // Only unshelve consumes a shelf; undo must restore its original ID.
+    consumes: Option<String>,
 }
 
 fn read(repo: &Repository, name: &str) -> io::Result<Vec<u8>> {
@@ -87,7 +90,31 @@ impl Details {
             before,
             after,
             transition: None,
+            consumes: None,
         }
+    }
+
+    fn update_shelf(&self, cursor: &mut Cursor, id: &str, forward: bool) -> io::Result<()> {
+        let (shelf, create) = match self.action.as_str() {
+            "shelve" => (id, forward),
+            "unshelve" => (
+                self.consumes
+                    .as_deref()
+                    .ok_or_else(|| invalid("missing shelf ID"))?,
+                !forward,
+            ),
+            _ => return Ok(()),
+        };
+        match (create, cursor.shelf.as_deref()) {
+            (true, None) => cursor.shelf = Some(shelf.to_owned()),
+            (false, Some(actual)) if actual == shelf => cursor.shelf = None,
+            _ => {
+                return Err(invalid(
+                    "shelf changed; inspect your working files before retrying",
+                ))
+            }
+        }
+        Ok(())
     }
 
     fn matches(&self, repo: &Repository, values: &Values) -> io::Result<bool> {
@@ -151,6 +178,7 @@ impl Journal {
             Err(e) if e.kind() == ErrorKind::AlreadyExists && read(repo, &name)? == bytes => (),
             result => result?,
         }
+        self.operation()?.update_shelf(&mut after, &id, true)?;
         after.undo.push(id);
         after.redo.clear();
         self.op.as_mut().unwrap().transition = Some((before, after));
@@ -268,6 +296,7 @@ impl Workspace<'_> {
                 before,
                 after,
                 transition: None,
+                consumes: None,
             }),
         };
         plan.record(self.repo)?;
@@ -311,6 +340,71 @@ fn recovery_observes_cursor_publication_for_index_only_undo() {
     }
 }
 
+/// One repository-local shelf. Only tracked paths are candidates for removal;
+/// a forgotten path that still exists must not be read into the shelf.
+pub fn shelve(repo: &Repository) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    if Cursor::load(repo)?.shelf.is_some() {
+        return Err(invalid("shelf occupied; run cogit unshelve first"));
+    }
+    let head = snapshot::from_tip(repo, ws.head.id)?;
+    let mut from = Snapshot::new();
+    let mut to = Snapshot::new();
+    for path in ws.index.keys().chain(head.keys()).collect::<BTreeSet<_>>() {
+        let original = head.get(path).copied();
+        let current = if ws.index.contains_key(path) {
+            work::file(repo, path)?
+        } else {
+            None
+        };
+        if current.as_ref().map(|p| p.0) == original {
+            continue;
+        }
+        if let Some((entry, blob)) = current {
+            repo.objects().write_blob(&blob)?;
+            from.insert(path.clone(), entry);
+        }
+        if let Some(saved) = original {
+            to.insert(path.clone(), saved);
+        }
+    }
+    if from.is_empty() && to.is_empty() && ws.index == head {
+        return Err(invalid(
+            "no tracked changes to shelve; use cogit track for new files",
+        ));
+    }
+    for entry in ws.index.values() {
+        repo.objects().read_blob(&entry.id)?;
+    }
+    ws.apply(head, from, to, Movement::Stay, "shelve")
+}
+
+pub fn unshelve(repo: &Repository) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    let id = Cursor::load(repo)?
+        .shelf
+        .ok_or_else(|| invalid("no shelf; run cogit shelve first"))?;
+    let mut plan = Journal::entry(repo, &id)?;
+    if plan.operation()?.action != "shelve"
+        || plan.operation()?.after != ws.head.values()
+        || plan.new != ws.index
+    {
+        return Err(invalid(
+            "shelf needs the original branch, save and index; return to that state before retrying",
+        ));
+    }
+    plan.reverse();
+    let op = plan.op.as_mut().unwrap();
+    op.action = "unshelve".into();
+    op.consumes = Some(id);
+    plan.preflight(repo)?;
+    for entry in plan.new.values() {
+        repo.objects().read_blob(&entry.id)?;
+    }
+    plan.record(repo)?;
+    plan.apply_refs(repo, ws.lock)
+}
+
 pub fn replay(repo: &Repository, redo: bool, preview: bool) -> io::Result<Vec<u8>> {
     let _guard = guard(repo, false)?;
     let before = Cursor::load(repo)?;
@@ -327,7 +421,8 @@ pub fn replay(repo: &Repository, redo: bool, preview: bool) -> io::Result<Vec<u8
         ))
     })?;
     let mut plan = Journal::entry(repo, &id)?;
-    dst.push(id);
+    dst.push(id.clone());
+    plan.operation()?.update_shelf(&mut after, &id, redo)?;
     if !redo {
         plan.reverse();
     }

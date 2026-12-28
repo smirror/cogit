@@ -142,6 +142,10 @@ enum Command {
         expect: Option<ObjectId>,
         path: PathBuf,
     },
+    /// Set tracked changes aside locally, leaving untracked files alone.
+    Shelve,
+    /// Restore the shelf on its original branch and save.
+    Unshelve,
     /// Reverse the last local operation without losing later edits.
     Undo {
         /// List the affected refs, index entries and files without changing anything.
@@ -366,6 +370,14 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         }
         Command::Redo { preview } => {
             cogit::workspace::replay(&Repository::discover(".")?, true, preview)
+        }
+        Command::Shelve => {
+            cogit::workspace::shelve(&Repository::discover(".")?)?;
+            Ok(b"Shelved tracked changes. Run 'cogit unshelve' to restore them.\n".to_vec())
+        }
+        Command::Unshelve => {
+            cogit::workspace::unshelve(&Repository::discover(".")?)?;
+            Ok(b"Restored tracked changes. Run 'cogit status' to review them.\n".to_vec())
         }
         Command::Check { full } => cmd::check::check(full),
         Command::Recover => {
