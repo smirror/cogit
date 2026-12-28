@@ -142,6 +142,17 @@ enum Command {
         expect: Option<ObjectId>,
         path: PathBuf,
     },
+    /// Reverse the last local operation without losing later edits.
+    Undo {
+        /// List the affected refs, index entries and files without changing anything.
+        #[arg(long)]
+        preview: bool,
+    },
+    /// Reapply the last undone operation.
+    Redo {
+        #[arg(long)]
+        preview: bool,
+    },
     /// Validate HEAD, refs, the index and reachable loose objects without writing.
     Check {
         /// Also validate all loose objects and report unreferenced ones.
@@ -349,6 +360,12 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
                 from.as_deref(),
             )?;
             Ok(Vec::new())
+        }
+        Command::Undo { preview } => {
+            cogit::workspace::replay(&Repository::discover(".")?, false, preview)
+        }
+        Command::Redo { preview } => {
+            cogit::workspace::replay(&Repository::discover(".")?, true, preview)
         }
         Command::Check { full } => cmd::check::check(full),
         Command::Recover => {

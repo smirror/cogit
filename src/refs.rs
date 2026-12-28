@@ -91,6 +91,14 @@ fn parent<'a>(repo: &Repository, name: &'a str, create: bool) -> io::Result<(Fil
     Ok((dir.into(), leaf))
 }
 
+pub(crate) fn loose_value(repo: &Repository, name: &str) -> io::Result<Option<String>> {
+    match read_loose(repo, name) {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn read_loose(repo: &Repository, name: &str) -> io::Result<String> {
     let (dir, leaf) = parent(repo, name, false)?;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
@@ -294,11 +302,7 @@ impl<'a> Transaction<'a> {
                 }
             }
             let lock = RefLock::acquire(repo, name)?;
-            let actual = match read_loose(repo, name) {
-                Ok(v) => Some(v),
-                Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => None,
-                Err(e) => return Err(e),
-            };
+            let actual = loose_value(repo, name)?;
             if &actual != old {
                 return Err(changed());
             }
@@ -371,31 +375,6 @@ impl<'a> LockedHead<'a> {
             return Err(changed());
         }
         Ok(Self { locks, leaf })
-    }
-
-    pub fn create_and_switch(
-        repo: &Repository,
-        head: &'a ResolvedRef,
-        branch: &'a ResolvedRef,
-        id: ObjectId,
-    ) -> io::Result<()> {
-        if branch.id.is_some()
-            || head.id != Some(id)
-            || head.chain.contains(&branch.chain[0])
-            || branch.chain.len() != 1
-        {
-            return Err(changed());
-        }
-        // Recheck both refs under their locks. Publish the new branch first so
-        // HEAD never points at a missing ref, even if the second rename fails.
-        let mut refs = Self::acquire(repo, head, Some(branch))?;
-        refs.locks.last_mut().unwrap().publish(id)?;
-        refs.switch(branch.target()).map_err(|e| {
-            io::Error::other(format!(
-                "created {} but could not switch HEAD: {e}; retry switch",
-                branch.target()
-            ))
-        })
     }
 
     pub fn switch(&mut self, target: &str) -> io::Result<()> {

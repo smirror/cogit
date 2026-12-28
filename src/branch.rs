@@ -1,8 +1,8 @@
 use crate::index::invalid;
 use crate::object::{Object, ObjectId};
-use crate::refs::{ResolvedRef, Transaction, Values};
+use crate::refs::ResolvedRef;
 use crate::repository::Repository;
-use crate::workspace::{guard, Movement, Workspace};
+use crate::workspace::{Movement, Workspace};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -32,9 +32,9 @@ fn named_ref(repo: &Repository, prefix: &str, name: &str) -> io::Result<Resolved
 }
 
 pub fn create(repo: &Repository, name: &str) -> io::Result<()> {
-    let _guard = guard(repo, false)?;
-    let head = repo
-        .resolve_ref("HEAD")?
+    let ws = Workspace::begin(repo)?;
+    let head = ws
+        .head
         .id
         .ok_or_else(|| invalid("create the first commit before branching"))?;
     let branch = resolve(repo, name)?;
@@ -44,7 +44,11 @@ pub fn create(repo: &Repository, name: &str) -> io::Result<()> {
     if named_ref(repo, TAGS, name)?.id.is_some() {
         return Err(invalid("name is already a tag"));
     }
-    repo.update_resolved(&branch, head)
+    let mut before = ws.head.values();
+    before.extend(branch.values());
+    let mut after = before.clone();
+    after.insert(branch.target().into(), Some(head.to_string()));
+    ws.change_refs("branch", before, after)
 }
 
 fn merged(repo: &Repository, from: ObjectId, ancestor: ObjectId) -> io::Result<bool> {
@@ -65,14 +69,9 @@ fn merged(repo: &Repository, from: ObjectId, ancestor: ObjectId) -> io::Result<b
     Ok(false)
 }
 
-fn change(repo: &Repository, before: Values, after: Values) -> io::Result<()> {
-    let mut tx = Transaction::lock(repo, &before, &after)?;
-    tx.publish(&before, &after)
-}
-
 pub fn edit(repo: &Repository, name: &str, rename: Option<&str>) -> io::Result<()> {
-    let _guard = guard(repo, false)?;
-    let head = repo.resolve_ref("HEAD")?;
+    let ws = Workspace::begin(repo)?;
+    let head = &ws.head;
     let old = resolve(repo, name)?;
     let id = old.id.ok_or_else(|| invalid("unknown branch"))?;
     if !loose_refs(repo, "refs/heads")?
@@ -115,12 +114,20 @@ pub fn edit(repo: &Repository, name: &str, rename: Option<&str>) -> io::Result<(
         }
     }
     after.insert(old.target().into(), None);
-    change(repo, before, after)
+    ws.change_refs(
+        if rename.is_some() {
+            "branch rename"
+        } else {
+            "branch delete"
+        },
+        before,
+        after,
+    )
 }
 
 pub fn tag(repo: &Repository, name: &str, revision: Option<&str>, delete: bool) -> io::Result<()> {
-    let _guard = guard(repo, false)?;
-    let head = repo.resolve_ref("HEAD")?;
+    let ws = Workspace::begin(repo)?;
+    let head = &ws.head;
     let tag = named_ref(repo, TAGS, name)?;
     let mut before = head.values();
     before.extend(tag.values());
@@ -147,7 +154,7 @@ pub fn tag(repo: &Repository, name: &str, revision: Option<&str>, delete: bool) 
         Some(id.to_string())
     };
     after.insert(tag.target().into(), value);
-    change(repo, before, after)
+    ws.change_refs(if delete { "tag delete" } else { "tag" }, before, after)
 }
 
 pub fn tags(repo: &Repository) -> io::Result<String> {
@@ -228,7 +235,15 @@ pub fn switch(repo: &Repository, name: &str) -> io::Result<SwitchResult> {
             .ok_or_else(|| invalid("make your first save before creating a branch"))?;
         ws.ensure_clean()?;
         // The new branch has the same tree, so no files or index need updating.
-        crate::refs::LockedHead::create_and_switch(repo, &ws.head, &branch, id)?;
+        let mut before = ws.head.values();
+        if before.contains_key(branch.target()) {
+            return Err(invalid("cannot switch to an alias of HEAD"));
+        }
+        before.extend(branch.values());
+        let mut after = before.clone();
+        after.insert(branch.target().into(), Some(id.to_string()));
+        after.insert("HEAD".into(), Some(format!("ref: {}", branch.target())));
+        ws.change_refs("switch", before, after)?;
         return Ok(SwitchResult::Created);
     }
     ws.checkout(Movement::Switch(&branch))?;

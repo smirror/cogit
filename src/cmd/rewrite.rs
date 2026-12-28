@@ -81,7 +81,7 @@ pub fn amend(message: Option<String>) -> io::Result<Vec<u8>> {
         message,
     )?;
     let id = repo.objects().write(&Object::Commit(replacement))?;
-    ws.rewrite(Some(id), next)?;
+    ws.rewrite(Some(id), next, "amend")?;
     eprintln!("Previous save: refs/cogit/backup/{}", old.id);
     Ok(format!("{id}\n").into_bytes())
 }
@@ -109,7 +109,7 @@ pub fn unsave() -> io::Result<Vec<u8>> {
     if next.values().any(|entry| entry.intent) {
         repo.objects().write_blob(&empty)?;
     }
-    ws.rewrite(parent, next)?;
+    ws.rewrite(parent, next, "unsave")?;
     Ok(format!(
         "Undid save {}. Working files unchanged.\nBackup: refs/cogit/backup/{}\n",
         old.id, old.id

@@ -12,6 +12,10 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 
+mod operations;
+pub use operations::replay;
+use operations::Details;
+
 const JOURNAL: &str = "worktree-recovery";
 const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";
 
@@ -99,22 +103,47 @@ impl<'a> Workspace<'a> {
             .filter(|(p, v)| self.index.get(*p) != Some(v))
             .map(|(p, v)| (p.clone(), *v))
             .collect();
-        self.apply(next, from, to, movement)
+        let action = if matches!(movement, Movement::Switch(_)) {
+            "switch"
+        } else {
+            "merge"
+        };
+        self.apply(next, from, to, movement, action)
+    }
+
+    pub(crate) fn stage(self, next: Snapshot, action: &str) -> io::Result<()> {
+        if next == self.index {
+            return Ok(());
+        }
+        self.apply(
+            next,
+            Snapshot::new(),
+            Snapshot::new(),
+            Movement::Stay,
+            action,
+        )
     }
 
     /// Publish the new index and HEAD together using the checkout recovery journal.
     /// No worktree path is part of the write set, including for partial saves.
     pub fn save(self, id: ObjectId, next: Snapshot) -> io::Result<()> {
-        self.apply(next, Snapshot::new(), Snapshot::new(), Movement::Save(id))
+        self.apply(
+            next,
+            Snapshot::new(),
+            Snapshot::new(),
+            Movement::Save(id),
+            "save",
+        )
     }
 
     /// Replace the local tip or return to an unborn branch, without rewriting files.
-    pub fn rewrite(self, id: Option<ObjectId>, next: Snapshot) -> io::Result<()> {
+    pub fn rewrite(self, id: Option<ObjectId>, next: Snapshot, action: &str) -> io::Result<()> {
         self.apply(
             next,
             Snapshot::new(),
             Snapshot::new(),
             Movement::Rewrite(id),
+            action,
         )
     }
 
@@ -126,6 +155,7 @@ impl<'a> Workspace<'a> {
         from: Snapshot,
         to: Snapshot,
         movement: Movement<'_>,
+        action: &str,
     ) -> io::Result<()> {
         let repo = self.repo;
         let before = tip(&self.head);
@@ -139,7 +169,8 @@ impl<'a> Workspace<'a> {
             Movement::Advance(id, other) => (format!("{} {id}", self.head.target()), Some(other)),
         };
         let mut refs = LockedHead::acquire(repo, &self.head, source)?;
-        let plan = Journal {
+        let mut plan = Journal {
+            op: Some(Details::movement(action, &self.head, &movement)),
             before,
             after,
             old: self.index,
@@ -154,15 +185,9 @@ impl<'a> Workspace<'a> {
         if matches!(movement, Movement::Rewrite(_)) {
             refs.back_up_tip(repo, &self.head)?;
         }
-        plan.persist(repo)?;
-        let result = (|| -> io::Result<()> {
-            plan.write_files(repo)?;
-            if matches!(movement, Movement::Switch(_) | Movement::Advance(_, _)) {
-                verify_files(repo, &plan.new)?;
-            }
-            if plan.old != plan.new {
-                self.lock.publish(&plan.old, &plan.new)?;
-            }
+        plan.record(repo)?;
+        let verify = matches!(movement, Movement::Switch(_) | Movement::Advance(_, _));
+        plan.execute(repo, self.lock, verify, || {
             match movement {
                 Movement::Stay => (),
                 Movement::Switch(other) => refs.switch(other.target())?,
@@ -171,9 +196,8 @@ impl<'a> Workspace<'a> {
                 }
                 Movement::Rewrite(None) => refs.make_unborn()?,
             }
-            fs::remove_file(repo.git_dir().join(JOURNAL))
-        })();
-        result.map_err(|e| io::Error::other(format!("{e}; {RECOVER}")))
+            Ok(())
+        })
     }
 }
 
@@ -220,6 +244,7 @@ pub fn move_file(
         Snapshot::from([(src, entry)]),
         Snapshot::from([(dst, entry)]),
         Movement::Stay,
+        "mv",
     )
 }
 
@@ -287,7 +312,13 @@ pub fn restore_from(
         };
         next.insert(path.clone(), item);
     }
-    ws.apply(next, from, Snapshot::from([(path, target)]), Movement::Stay)
+    ws.apply(
+        next,
+        from,
+        Snapshot::from([(path, target)]),
+        Movement::Stay,
+        "restore",
+    )
 }
 
 fn tip(head: &ResolvedRef) -> String {
@@ -310,6 +341,7 @@ fn verify_files(repo: &Repository, files: &Snapshot) -> io::Result<()> {
 }
 
 struct Journal {
+    op: Option<Details>,
     before: String,
     after: String,
     old: Snapshot,
@@ -354,7 +386,7 @@ impl Journal {
         verify_files(repo, &self.to)
     }
 
-    fn persist(&self, repo: &Repository) -> io::Result<()> {
+    fn encode(&self) -> io::Result<Vec<u8>> {
         let mut bytes = format!("COGIT1\n{}\n{}\n", self.before, self.after).into_bytes();
         for entries in [&self.old, &self.new, &self.from, &self.to] {
             let block = index::encode(entries)?;
@@ -362,7 +394,15 @@ impl Journal {
             bytes.extend(n.to_be_bytes());
             bytes.extend(block);
         }
+        if let Some(op) = &self.op {
+            serde_json::to_writer(&mut bytes, op)?;
+        }
         bytes.extend(Sha1::digest(&bytes));
+        Ok(bytes)
+    }
+
+    fn persist(&self, repo: &Repository) -> io::Result<()> {
+        let bytes = self.encode()?;
         let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
@@ -376,7 +416,10 @@ impl Journal {
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("unsafe recovery file"));
         }
-        let bytes = fs::read(path)?;
+        Self::decode(&fs::read(path)?)
+    }
+
+    fn decode(bytes: &[u8]) -> io::Result<Self> {
         let bad = || invalid("invalid worktree recovery record; preserve it for manual inspection");
         let (data, sum) = bytes.split_at(bytes.len().saturating_sub(20));
         if &Sha1::digest(data)[..] != sum {
@@ -406,10 +449,12 @@ impl Journal {
             new: block()?,
             from: block()?,
             to: block()?,
+            op: if rest.is_empty() {
+                None
+            } else {
+                Some(serde_json::from_slice(rest).map_err(|_| bad())?)
+            },
         };
-        if !rest.is_empty() {
-            return Err(bad());
-        }
         Ok(plan)
     }
 }
@@ -423,13 +468,19 @@ pub fn recover(repo: &Repository) -> io::Result<&'static str> {
     let head = repo.resolve_ref("HEAD")?;
     let _refs = LockedHead::acquire(repo, &head, None)?;
     let actual = index::read(repo)?;
-    let done = tip(&head) == plan.after && plan.before != plan.after;
+    let done = if let Some(op) = &plan.op {
+        op.published(repo)?
+    } else {
+        tip(&head) == plan.after && plan.before != plan.after
+    };
     if done {
         if actual != plan.new {
             return Err(invalid("published HEAD but index has changed"));
         }
         // A save never writes working files; unrelated edits need not match the index.
-        if !plan.from.is_empty() || !plan.to.is_empty() {
+        if let Some(op) = &plan.op {
+            op.finish(repo)?;
+        } else if !plan.from.is_empty() || !plan.to.is_empty() {
             verify_files(repo, &plan.new)?;
         }
     } else {
@@ -513,6 +564,7 @@ mod tests {
             .publish(&Snapshot::new(), &old)
             .unwrap();
         Journal {
+            op: None,
             before: tip(&repo.resolve_ref("HEAD").unwrap()),
             after: "refs/heads/elsewhere ".into(),
             from: old.clone(),
