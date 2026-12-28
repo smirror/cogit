@@ -10,6 +10,7 @@ use sha1::{Digest, Sha1};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 
 const JOURNAL: &str = "worktree-recovery";
 const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";
@@ -322,30 +323,32 @@ pub fn recover(repo: &Repository) -> io::Result<&'static str> {
             return Err(invalid("HEAD or index changed; refusing recovery"));
         }
         let mut undo = Vec::new();
+        let mut ambiguous = Vec::new();
         for path in plan.paths() {
             let was = plan.from.get(path).copied();
             let now = current(repo, path)?;
             if now == was {
                 continue;
             }
-            if now.is_some() && now.as_ref() != plan.to.get(path) {
-                return Err(invalid(format!(
-                    "new edits at {:?}; move them aside before recovery",
-                    String::from_utf8_lossy(path)
-                )));
-            }
-            if let Some(entry) = was {
+            // The journal records intent, not ownership. Even an exact match
+            // for `to` may have arrived after a crash before the first write.
+            if now.is_some() {
+                ambiguous.push(format!("{:?}", std::ffi::OsStr::from_bytes(path)));
+            } else if let Some(entry) = was {
                 repo.objects().read_blob(&entry.id)?;
+                undo.push((path, entry));
             }
-            undo.push((path, now, was));
         }
-        for (path, now, was) in undo {
-            if let Some(entry) = now {
-                work::remove(repo, path, entry)?;
-            }
-            if let Some(entry) = was {
-                work::create(repo, path, entry)?;
-            }
+        if !ambiguous.is_empty() {
+            return Err(invalid(format!(
+                "cannot identify who wrote these files; move them aside and retry cogit recover: {}",
+                ambiguous.join(", ")
+            )));
+        }
+        // Restore only missing files, with no-replace publication. Never unlink
+        // a worktree path during recovery, even if it appeared after the scan.
+        for (path, entry) in undo {
+            work::create(repo, path, entry)?;
         }
         if actual != plan.old {
             lock.publish(&actual, &plan.old)?;
@@ -393,6 +396,40 @@ mod tests {
     }
 
     #[test]
+    fn recovery_preserves_identical_untracked_file_created_before_first_write() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(root.path()).unwrap();
+        let p = plan(&repo);
+        p.preflight(&repo).unwrap();
+        p.persist(&repo).unwrap(); // interrupted before write_files
+        let journal = repo.git_dir().join(JOURNAL);
+        let record = fs::read(&journal).unwrap();
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let user = root.path().join("a");
+        fs::write(&user, b"first").unwrap();
+        let ino = fs::metadata(&user).unwrap().ino();
+        assert_eq!(
+            current(&repo, b"a").unwrap(),
+            p.to.get(b"a".as_slice()).copied()
+        );
+        let result = recover(&repo);
+        assert!(user.exists(), "recovery deleted a user's identical file");
+        assert_eq!(fs::metadata(&user).unwrap().ino(), ino);
+        assert_eq!(fs::read(&user).unwrap(), b"first");
+        assert!(result.unwrap_err().to_string().contains("\"a\""));
+        assert_eq!(fs::read(&journal).unwrap(), record);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert_eq!(tip(&repo.resolve_ref("HEAD").unwrap()), p.before);
+        verify_files(&repo, &p.old).unwrap();
+        let saved = root.path().join("saved");
+        fs::rename(user, &saved).unwrap();
+        recover(&repo).unwrap();
+        assert_eq!(fs::read(saved).unwrap(), b"first");
+        assert!(!journal.exists());
+    }
+
+    #[test]
     fn late_collision_keeps_user_bytes_and_recovery_restores_partial_checkout() {
         let root = tempfile::tempdir().unwrap();
         let (repo, _) = Repository::init(root.path()).unwrap();
@@ -407,8 +444,11 @@ mod tests {
         assert_eq!(fs::read(root.path().join("a")).unwrap(), b"first");
         assert!(!root.path().join("old").exists());
         assert!(guard(&repo, false).is_err());
-        assert!(recover(&repo).is_err());
+        let message = recover(&repo).unwrap_err().to_string();
+        assert!(message.contains("\"a\"") && message.contains("\"z\""));
+        assert!(!root.path().join("old").exists());
         assert_eq!(fs::read(root.path().join("z")).unwrap(), b"late arrival");
+        fs::rename(root.path().join("a"), root.path().join("saved-a")).unwrap();
         fs::rename(root.path().join("z"), root.path().join("saved")).unwrap();
         recover(&repo).unwrap();
         assert_eq!(fs::read(root.path().join("old")).unwrap(), b"contents");
@@ -432,6 +472,17 @@ mod tests {
                 .unwrap();
             if published {
                 fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/elsewhere\n").unwrap();
+            } else {
+                assert!(recover(&repo).is_err());
+                assert_eq!(index::read(&repo).unwrap(), p.new);
+                verify_files(&repo, &p.new).unwrap();
+                for name in ["a", "z"] {
+                    fs::rename(
+                        root.path().join(name),
+                        root.path().join(format!("saved-{name}")),
+                    )
+                    .unwrap();
+                }
             }
             recover(&repo).unwrap();
             let expected = if published { p.new } else { p.old };
