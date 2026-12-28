@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Interrupted an update? Start here](recovery.md)
 
-Follow one file, `note`, from the working directory into a Git-compatible commit. Then make two branches change different files and inspect the resulting merge. The examples use the same shell and directory throughout. To run a shorter, self-cleaning example instead, use the [quick start](../README.md#quick-start).
+Follow one file, `note`, from the working directory into a Git-compatible commit. Then make two branches change different files and inspect the resulting merge. The examples use the same shell and directory throughout. For a shorter exercise, use the [quick start](../README.md#quick-start). The [Git comparisons](../README.md#compare-with-git) clean up automatically.
 
 ## Set up a practice directory
 
@@ -12,15 +12,13 @@ Start a fresh Bash session at the root of the source checkout on macOS or Linux.
 cargo build --locked
 export PATH="$PWD/target/debug:$PATH"
 practice=$(mktemp -d) && cd "$practice" && pwd
-export GIT_AUTHOR_NAME='CoGit Demo' GIT_AUTHOR_EMAIL='demo@example.com'
-export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 ```
 
 ## Follow the file
 
 | Step | Question | Commands |
 | --- | --- | --- |
-| 1. [Repository](repository.md) | What does an empty repository contain? | `init` |
+| 1. [Repository](repository.md) and [identity](config.md) | Where do repository settings and my name go? | `init`, `config` |
 | 2. [Objects](objects.md) | How do bytes become a blob, then a named tree entry? | `hash-object`, `cat-file`, `mktree`, `ls-tree` |
 | 3. [Staging](staging.md) | What exactly will the next commit record? | `add`, `rm`, `ls-files`, `write-tree` |
 | 4. [Status and diff](status-diff.md) | Why can one file have two changes? | `status`, `diff` |

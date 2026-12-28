@@ -113,7 +113,7 @@ pub fn merge(name: &str) -> io::Result<Vec<u8>> {
         let merged = combine(&read(base)?, &ws.index, &read(theirs)?)?;
         let tree = snapshot::write_tree(&repo, &merged)?;
         let id = commit_tree::create(
-            &repo.objects(),
+            &repo,
             tree,
             vec![ours, theirs],
             vec![format!("Merge branch '{name}'")],

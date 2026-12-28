@@ -36,6 +36,10 @@ config.stamp
 no_llvm_build
 
 ## Build
+# Local Cargo installation: cargo install --path . --root . --locked
+/bin/cogit
+/.crates.toml
+/.crates2.json
 /target
 /src/tools/x/target
 # Created by default with `src/ci/docker/run.sh`

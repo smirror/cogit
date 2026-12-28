@@ -14,7 +14,34 @@ If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/n
 
 ## Quick start
 
-Install [rustup](https://rustup.rs/) and Git on macOS or Linux. Run each example from the root of the CoGit source checkout in Bash. Each builds the CLI, works in a temporary directory, and removes that directory on exit.
+Install [rustup](https://rustup.rs/) on macOS or Linux. From the source root, use Cargo to build a release binary in `./bin/`. No Makefile is needed.
+
+```bash
+cargo install --path . --root . --locked
+./bin/cogit --version
+export PATH="$PWD/bin:$PATH"
+```
+
+The `export` makes `cogit` available in this shell after you change directories. To install it for your user instead, run `cargo install --path . --locked` and put Cargo's bin directory (usually `~/.cargo/bin`) on your `PATH`.
+
+Try a first commit in an empty practice directory. Set your identity once per repository:
+
+```bash
+cd "$(mktemp -d)"
+cogit init
+cogit config user.name "CoGit Demo"
+cogit config user.email demo@example.com
+echo "Hello" > hello.txt
+cogit add hello.txt
+cogit save -m "First commit"
+cogit log --oneline
+```
+
+`cogit config --list` shows the identity saved in `.cogit/config`. It does not change your Git settings. See [configuration](docs/config.md) for overrides and removal. The practice directory remains available for inspection; use `pwd` to find it and `cd -` to return to the source root.
+
+## Compare with Git
+
+The following two optional walkthroughs require Git. Run each from the source root in Bash. Each builds the debug CLI, works in a separate temporary directory, and removes that directory on exit.
 
 ### Commit what you staged
 
@@ -28,9 +55,9 @@ cargo build --locked
   sandbox=$(mktemp -d)
   trap 'rm -rf -- "$sandbox"' EXIT
   cd "$sandbox"
-  export GIT_AUTHOR_NAME='CoGit Demo' GIT_AUTHOR_EMAIL='demo@example.com'
-  export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
   "$cogit" init
+  "$cogit" config user.name 'CoGit Demo'
+  "$cogit" config user.email demo@example.com
   printf 'A\n' > note
   "$cogit" add note
   printf 'B\n' > note
@@ -87,8 +114,8 @@ cargo build --locked
 
   tree=$(printf '100644 blob %s\thello.txt\n' "$oid" | "$cogit" mktree)
   "$cogit" ls-tree "$tree"  # 100644 blob <oid>  hello.txt
-  export GIT_AUTHOR_NAME='CoGit Demo' GIT_AUTHOR_EMAIL='demo@example.com'
-  export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+  "$cogit" config user.name 'CoGit Demo'
+  "$cogit" config user.email demo@example.com
   export GIT_AUTHOR_DATE='@1700000000 +0530' GIT_COMMITTER_DATE='@1700000060 -0330'
   first=$("$cogit" commit-tree "$tree" -m 'first')
   test "$first" = "$(native commit-tree "$tree" -m 'first')"
@@ -110,6 +137,7 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 | Goal | Commands |
 | --- | --- |
 | [Create a repository](docs/repository.md) | `init` |
+| [Set a local commit identity](docs/config.md) | `config` |
 | [Store and inspect objects](docs/objects.md) | `hash-object` (`hash`), `cat-file` (`cat`), `mktree`, `ls-tree` (`ls`) |
 | [Choose what to record](docs/staging.md) | `add`, `rm`, `ls-files`, `write-tree` |
 | [Review changes](docs/status-diff.md) | `status` (`st`), `diff`, `diff --cached` |

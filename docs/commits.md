@@ -21,7 +21,7 @@ After `save`, `st` shows ` M note`. Compare the blob ID in `ls-tree HEAD` with t
 
 ## Identity and errors
 
-Set `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` in the environment. See the [setup example](README.md#set-up-a-practice-directory) or `cogit commit --help`. A missing identity, blank message, or unchanged index prevents a normal commit. If the branch changed while the commit was being written, inspect [history](history.md) before retrying.
+Set `user.name` and `user.email` once with [cogit config](config.md), as in the [repository exercise](repository.md). The environment variables `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` override individual fields. A missing identity, blank message, or unchanged index prevents a normal commit. If the branch changed while the commit was being written, inspect [history](history.md) before retrying.
 
 Optional `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` accept RFC 3339 or `@seconds ±HHMM`, for example `@1700000000 +0530`. The default is the current time in UTC. Precision is one second; leap seconds are rejected.
 
