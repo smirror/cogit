@@ -1,8 +1,8 @@
-# CoGit feature guides
+# cogit feature guides
 
 [Project overview](../README.md) · [Interrupted an update? Start here](recovery.md)
 
-- **Use CoGit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md).
+- **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md).
 - **Learn Git internals:** [Follow one file](#follow-the-file) from the working directory into a commit, then inspect a two-branch merge. Use a fresh practice directory for this sequence, separate from the tracking examples.
 - **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
 
