@@ -1,0 +1,97 @@
+mod common;
+use common::{failure, success, Sandbox};
+use std::fs;
+
+fn compare(s: &Sandbox) {
+    let native = success(
+        s.git()
+            .args(["status", "--porcelain=v1", "-uall", "--no-renames"]),
+    );
+    for cmd in ["st", "status"] {
+        assert_eq!(success(s.cogit().arg(cmd)), native);
+    }
+    for cached in [false, true] {
+        let mut args = vec!["diff", "--name-status"];
+        if cached {
+            args.push("--cached");
+        }
+        assert_eq!(
+            success(s.cogit().args(&args)),
+            success(s.git().args(&args).arg("--no-renames"))
+        );
+    }
+}
+
+#[test]
+fn save_records_only_the_index_and_git_agrees_on_both_diffs() {
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    let w = &s.work;
+    fs::write(w.join(".cogit/info/exclude"), b"/.cogit/\n").unwrap();
+    fs::write(w.join("text"), b"A\n").unwrap();
+    fs::write(w.join("empty"), b"").unwrap();
+    fs::create_dir(w.join("dir")).unwrap();
+    fs::write(w.join("dir/raw"), b"abc\0\xff").unwrap();
+    success(s.cogit().args(["add", "-A"]));
+    fs::write(w.join("text"), b"B\n").unwrap();
+    fs::write(w.join("new"), "not staged").unwrap();
+    compare(&s);
+    let staged = success(s.cogit().args(["diff", "--cached"]));
+    assert_eq!(success(s.cogit().args(["diff", "--staged"])), staged);
+    let staged = String::from_utf8(staged).unwrap();
+    assert!(
+        staged.contains("Binary files differ")
+            && staged.contains("+A\n")
+            && !staged.contains("+B\n")
+    );
+    assert!(String::from_utf8(success(s.cogit().arg("diff")))
+        .unwrap()
+        .contains("-A\n+B\n"));
+    let first = success(s.cogit().args(["save", "-m", "first"]));
+    assert_eq!(first, success(s.git().args(["rev-parse", "HEAD"])));
+    assert_eq!(success(s.git().args(["show", "HEAD:text"])), b"A\n");
+    assert_eq!(
+        success(s.git().args(["show", "HEAD:dir/raw"])),
+        b"abc\0\xff"
+    );
+    assert_eq!(fs::read(w.join("text")).unwrap(), b"B\n");
+    compare(&s);
+    failure(s.cogit().args(["commit", "-m", "unchanged"]));
+    success(s.cogit().args(["rm", "empty"]));
+    success(s.cogit().args(["add", "text"]));
+    compare(&s);
+    success(s.cogit().args(["commit", "-m", "second"]));
+    assert_eq!(success(s.git().args(["rev-parse", "HEAD^"])), first);
+    assert_eq!(success(s.git().args(["show", "HEAD:text"])), b"B\n");
+    assert_eq!(success(s.cogit().arg("status")), b"?? new\n");
+    compare(&s);
+}
+
+#[test]
+fn missing_identity_empty_message_and_busy_locks_preserve_staged_and_working_bytes() {
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    let w = &s.work;
+    fs::write(w.join("file"), b"staged").unwrap();
+    success(s.cogit().args(["add", "file"]));
+    let index = fs::read(w.join(".cogit/index")).unwrap();
+    fs::write(w.join("file"), b"edited").unwrap();
+    for cmd in ["save", "commit"] {
+        failure(s.cogit().args([cmd, "-m", "  "]));
+        failure(
+            s.cogit()
+                .args([cmd, "-m", "msg"])
+                .env_remove("GIT_AUTHOR_EMAIL"),
+        );
+        for name in ["HEAD.lock", "refs/heads/main.lock", "index.lock"] {
+            let lock = w.join(".cogit").join(name);
+            fs::write(&lock, "busy").unwrap();
+            failure(s.cogit().args([cmd, "-m", "msg"]));
+            assert_eq!(fs::read(&lock).unwrap(), b"busy");
+            fs::remove_file(lock).unwrap();
+        }
+    }
+    assert!(!w.join(".cogit/refs/heads/main").exists());
+    assert_eq!(fs::read(w.join(".cogit/index")).unwrap(), index);
+    assert_eq!(fs::read(w.join("file")).unwrap(), b"edited");
+}

@@ -12,7 +12,20 @@ pub fn commit_tree(
     parents: Vec<ObjectId>,
     messages: Vec<String>,
 ) -> io::Result<ObjectId> {
-    let store = ObjectStore::new(Repository::discover(".")?.git_dir().join("objects"));
+    create(
+        &Repository::discover(".")?.objects(),
+        tree,
+        parents,
+        messages,
+    )
+}
+
+pub fn create(
+    store: &ObjectStore,
+    tree: ObjectId,
+    parents: Vec<ObjectId>,
+    messages: Vec<String>,
+) -> io::Result<ObjectId> {
     if !matches!(store.read(&tree)?, Object::Tree(_)) {
         return Err(input("commit-tree requires a tree object"));
     }

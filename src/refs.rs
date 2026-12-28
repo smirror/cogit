@@ -180,6 +180,12 @@ impl Repository {
         if before.id != expected {
             return Err(changed());
         }
+        self.update_resolved(&before, new)
+    }
+
+    /// Require the same entire symbolic chain as the caller read, even if two
+    /// branches happen to point to the same commit.
+    pub fn update_resolved(&self, before: &ResolvedRef, new: ObjectId) -> io::Result<()> {
         let object = self.objects().read(&new)?;
         if before
             .chain
@@ -189,7 +195,7 @@ impl Repository {
         {
             return Err(invalid("HEAD and local branches must point to a commit"));
         }
-        self.publish(&before, new)
+        self.publish(before, new)
     }
 
     fn publish(&self, before: &ResolvedRef, new: ObjectId) -> io::Result<()> {

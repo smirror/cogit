@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Start with init. Store files with hash -w, build a tree with mktree, then use commit-tree.\nOnly update-ref moves a branch. See README.md for the full example.\nOnly listed commands are currently implemented."
+    after_help = "Start: init → add <path> → diff --cached → save -m <message> → status → log.\nOnly staged changes go into a commit. See README.md for identity setup.\nOnly listed commands are currently implemented."
 )]
 enum Command {
     /// Initialize or repair .cogit in the current directory.
@@ -28,6 +28,22 @@ enum Command {
     Rm {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+    },
+    /// Record staged changes only; requires author and committer identities.
+    #[command(visible_alias = "save")]
+    Commit {
+        #[arg(short = 'm', long)]
+        message: String,
+    },
+    /// Show staged (left), unstaged (right) and untracked (??) paths.
+    #[command(visible_alias = "st")]
+    Status,
+    /// Compare index to worktree, or HEAD to index with --cached.
+    Diff {
+        #[arg(long, visible_alias = "staged")]
+        cached: bool,
+        #[arg(long)]
+        name_status: bool,
     },
     /// Store a tree made only from the index and print its ID.
     WriteTree,
@@ -132,6 +148,12 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::stage::rm(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
+        Command::Commit { message } => cmd::daily::commit(message),
+        Command::Status => cmd::daily::status(),
+        Command::Diff {
+            cached,
+            name_status,
+        } => cmd::daily::diff(cached, name_status),
         Command::WriteTree => {
             let repo = Repository::discover(".")?;
             let id = cogit::snapshot::write_tree(&repo, &cogit::index::read(&repo)?)?;
