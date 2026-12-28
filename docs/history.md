@@ -1,0 +1,29 @@
+# Follow history and inspect references
+
+[Feature guides](README.md) · Step 6 · [Previous: Commits](commits.md) · [Next: Branches](branches.md)
+
+A branch is a name for a commit. In the practice repository, `HEAD` points to `refs/heads/main`, which now contains the second commit ID.
+
+```sh
+cogit log --oneline
+test "$(cogit rev-parse HEAD)" = "$second"
+test "$(cogit rev main)" = "$second"
+cogit cat-file -p HEAD
+test "$(git --git-dir=.cogit rev-parse HEAD^)" = "$first"
+```
+
+The log shows `record B` followed by `record A`. The `parent` line in the second commit points to the first. The last command uses **Git**, not CoGit, because `HEAD^` is a Git revision expression.
+
+## Resolve a name
+
+`rev-parse` (`rev`), `log` (`history`), `ls-tree`, and `cat-file` accept full 40-digit hexadecimal IDs, `HEAD`, local branch names, or full names beginning with `refs/`. Abbreviated IDs and revision expressions such as `HEAD~1` are not supported.
+
+`log [start]` defaults to `HEAD`. It walks parents breadth-first in recorded order and prints each shared ancestor once. This is not necessarily date order or Git's default ordering. `--oneline` prints the full ID and the first message line. Missing or corrupt parents are errors, not the end of history.
+
+## Update a ref conditionally
+
+`cogit update-ref <HEAD-or-full-ref> <new-id> <expected-old-id>` moves the ref only if the old value still matches. Use forty zeroes as the expected value **only** to require a new ref. With symbolic HEAD this updates the branch; with detached HEAD it updates HEAD itself. It does not synchronize the index or worktree. For a normal branch change, use [switch](branches.md) instead.
+
+CoGit rejects paths outside the ref namespace, cycles, and symlinks. It locks and rechecks the reference chain and its old value before renaming the prepared lock file into place. On a mismatch, inspect `rev-parse` and `log` rather than assuming the earlier value is still safe. Packed refs and objects are not supported.
+
+[Low-level example](../README.md#build-a-commit-by-hand) · [Ref implementation](../src/refs.rs) · [Concurrency tests](../tests/refs.rs) · [History tests](../tests/history.rs)

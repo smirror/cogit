@@ -1,0 +1,37 @@
+# Store blobs and build trees
+
+[Feature guides](README.md) · Step 2 · [Previous: Repository](repository.md) · [Next: Staging](staging.md)
+
+A blob stores file contents, not a filename or permissions. In the initialized practice directory, compare the ID you calculate with the ID Git calculates independently.
+
+```sh
+printf 'A\n' > note
+blob=$(cogit hash-object note)
+test "$blob" = "$(git hash-object --no-filters note)"
+test "$blob" = "$(cogit hash -w note)"
+cogit cat-file -t "$blob"
+cogit cat -s "$blob"
+cogit cat -p "$blob"
+```
+
+Expect `blob`, `2`, then `A` followed by a newline. `hash` is an alias for `hash-object`; `cat` is an alias for `cat-file`. Without `-w`, hashing needs no repository and saves nothing. With `-w`, it writes a loose object but **does not stage the file**.
+
+## From bytes to an ID
+
+For `note`, the bytes being hashed are `blob 2\0A\n`, where `\0` is one NUL byte. The SHA-1 ID is calculated before compression. The store compresses the complete header and body with zlib and uses the first two hexadecimal digits as a directory under `.cogit/objects/`, with the remaining 38 as the filename.
+
+The store limits object bodies to 128 MiB. Reads check the type, size, compressed stream boundary, and ID of the decompressed bytes. A truncated stream or trailing bytes are errors. A corrupt object at the destination is not silently replaced.
+
+## Give the blob a name
+
+```sh
+tree=$(printf '100644 blob %s\tnote\n' "$blob" | cogit mktree)
+cogit ls-tree "$tree"
+test "$tree" = "$(cogit ls -z "$tree" | cogit mktree -z)"
+```
+
+`mktree` reads `mode type id<TAB>name` records and checks each target's type. `ls-tree` (`ls`) lists the direct children of a tree or commit. The regular file `note` has mode `100644`. An executable uses `100755`; a directory uses `40000` in storage. Changing only the executable bit changes the tree ID, not the blob ID.
+
+A stored entry contains the mode, a space, the name, a NUL, and the raw 20-byte ID. Trees sort as if directory names ended with `/`. Use `-z` on **both** commands for raw names; quoted display names are not input syntax. `cat-file -p` lists a tree but prints a blob or commit verbatim. `-s` always reports the uncompressed body size, not the display length.
+
+[Object store](../src/object/store.rs) · [Tree format](../src/object/tree.rs) · [Blob tests](../tests/object_store.rs) · [Tree tests](../tests/tree.rs)
