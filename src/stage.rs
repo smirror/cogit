@@ -1,6 +1,8 @@
-use crate::index::{self, invalid, IndexLock};
+use crate::index::{self, invalid, IndexLock, Snapshot};
+use crate::object::blob::Blob;
 use crate::repository::Repository;
 use crate::{snapshot, work};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 
@@ -13,6 +15,149 @@ fn selection(repo: &Repository, inputs: &[PathBuf]) -> io::Result<Vec<Vec<u8>>> 
         selected.push(Vec::new());
     }
     Ok(selected)
+}
+
+/// Real staged content from older CoGit or native Git must not be replaced by
+/// a newer worktree version. Intent entries only register names, not content.
+pub fn has_picks(head: &Snapshot, index: &Snapshot) -> bool {
+    index
+        .iter()
+        .any(|(path, item)| !item.intent && head.get(path) != Some(item))
+}
+
+pub fn track(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
+    let _guard = crate::workspace::guard(repo, false)?;
+    let lock = IndexLock::acquire(repo)?;
+    let old = index::read(repo)?;
+    let before = repo.resolve_ref("HEAD")?;
+    let head = snapshot::from_tip(repo, before.id)?;
+    if !head.is_empty() && !repo.git_dir().join("index").try_exists()? {
+        return Err(invalid(
+            "missing index; refusing to forget previously tracked files",
+        ));
+    }
+    if has_picks(&head, &old) {
+        return Err(invalid(
+            "finish existing picks with 'cogit commit -m <message>' or unpick them first",
+        ));
+    }
+    let paths = work::paths(repo)?;
+    let ignore = work::Ignore::load(repo)?;
+    let empty = Blob::new(Vec::new());
+    let empty_id = empty.object_id();
+    let mut next = old.clone();
+    for prefix in selection(repo, inputs)? {
+        let mut found = false;
+        for path in paths.iter().filter(|p| work::within(p, &prefix)) {
+            if !head.contains_key(path) && !old.contains_key(path) && ignore.matches(path) {
+                continue;
+            }
+            found = true;
+            if !next.contains_key(path) {
+                let intent = work::intent(repo, path, empty_id)?;
+                next.insert(path.clone(), head.get(path).copied().unwrap_or(intent));
+            }
+        }
+        if !found && !prefix.is_empty() {
+            return Err(invalid(format!(
+                "no matching non-ignored file: {:?}",
+                String::from_utf8_lossy(&prefix)
+            )));
+        }
+    }
+    if next == old {
+        return Ok(());
+    }
+    let _refs = crate::refs::LockedHead::acquire(repo, &before, None)?;
+    if next.values().any(|item| item.intent) {
+        repo.objects().write_blob(&empty)?;
+    }
+    lock.publish(&old, &next)
+}
+
+/// Remove names from the next snapshot, never files from the worktree.
+pub fn forget(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
+    if inputs.is_empty() {
+        return Err(invalid("specify paths to forget"));
+    }
+    let _guard = crate::workspace::guard(repo, false)?;
+    let lock = IndexLock::acquire(repo)?;
+    let old = index::read(repo)?;
+    let before = repo.resolve_ref("HEAD")?;
+    let head = snapshot::from_tip(repo, before.id)?;
+    let mut next = old.clone();
+    for prefix in selection(repo, inputs)? {
+        let mut found = false;
+        for (path, item) in old.iter().filter(|(p, _)| work::within(p, &prefix)) {
+            if !item.intent && head.get(path) != Some(item) {
+                return Err(invalid(
+                    "path has picked content; save or unpick it before forget",
+                ));
+            }
+            next.remove(path);
+            found = true;
+        }
+        if !found {
+            return Err(invalid(format!(
+                "not tracked: {:?}",
+                String::from_utf8_lossy(&prefix)
+            )));
+        }
+    }
+    let _refs = crate::refs::LockedHead::acquire(repo, &before, None)?;
+    lock.publish(&old, &next)
+}
+
+/// Build the commit from HEAD and the selected paths, and update just those
+/// entries in the index. Other tracked edits and pending registrations survive.
+pub fn prepare_save(
+    repo: &Repository,
+    head: &Snapshot,
+    index: &Snapshot,
+    inputs: &[PathBuf],
+) -> io::Result<(Snapshot, Snapshot)> {
+    let mut selected = BTreeSet::new();
+    for prefix in selection(repo, inputs)? {
+        let mut found = false;
+        for path in head
+            .keys()
+            .chain(index.keys())
+            .filter(|p| work::within(p, &prefix))
+        {
+            selected.insert(path);
+            found = true;
+        }
+        if !found && !prefix.is_empty() {
+            return Err(invalid(format!(
+                "not tracked: {:?}; run 'cogit track <path>' first",
+                String::from_utf8_lossy(&prefix)
+            )));
+        }
+    }
+    let mut saved = head.clone();
+    let mut next = index.clone();
+    for path in selected {
+        if let Some(entry) = index.get(path) {
+            if let Some((current, blob)) = work::file(repo, path)? {
+                if head.get(path) != Some(&current) {
+                    repo.objects().write_blob(&blob)?;
+                }
+                saved.insert(path.clone(), current);
+                next.insert(path.clone(), current);
+                continue;
+            }
+            if entry.intent {
+                return Err(invalid(format!(
+                    "new tracked file {:?} is missing; restore it or run 'cogit forget <path>'",
+                    String::from_utf8_lossy(path)
+                )));
+            }
+        }
+        // Missing tracked file or a deliberate `forget`. Never read a forgotten file.
+        saved.remove(path);
+        next.remove(path);
+    }
+    Ok((saved, next))
 }
 
 pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {

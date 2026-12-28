@@ -128,10 +128,34 @@ fn read_at(dir: &File, name: &[u8]) -> io::Result<(Tracked, Blob)> {
     Ok((
         Tracked {
             mode,
+            intent: false,
             id: blob.object_id(),
         },
         blob,
     ))
+}
+
+/// Register only the name and mode. Do not read the file or store its contents.
+pub fn intent(
+    repo: &Repository,
+    path: &[u8],
+    empty: crate::object::ObjectId,
+) -> io::Result<Tracked> {
+    let (dir, name) = parent(repo, path, false)?;
+    let stat = at::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(invalid("track requires a regular file"));
+    }
+    let mode = if stat.st_mode & 0o100 != 0 {
+        Mode::Executable
+    } else {
+        Mode::File
+    };
+    Ok(Tracked {
+        mode,
+        id: empty,
+        intent: true,
+    })
 }
 
 pub fn file(repo: &Repository, path: &[u8]) -> io::Result<Option<(Tracked, Blob)>> {

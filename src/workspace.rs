@@ -42,6 +42,7 @@ pub enum Movement<'a> {
     Stay,
     Switch(&'a ResolvedRef),
     Advance(ObjectId, &'a ResolvedRef),
+    Save(ObjectId),
 }
 
 impl<'a> Workspace<'a> {
@@ -60,13 +61,13 @@ impl<'a> Workspace<'a> {
     pub fn ensure_clean(&self) -> io::Result<()> {
         if snapshot::from_tip(self.repo, self.head.id)? != self.index {
             return Err(invalid(
-                "picked changes; save them before switching or merging",
+                "pending changes; save them before switching or merging",
             ));
         }
         for (path, item) in &self.index {
             if current(self.repo, path)? != Some(*item) {
                 return Err(invalid(format!(
-                    "modified tracked path {:?}; pick and save your changes first",
+                    "modified tracked path {:?}; save your changes first",
                     String::from_utf8_lossy(path)
                 )));
             }
@@ -81,7 +82,9 @@ impl<'a> Workspace<'a> {
             Movement::Switch(branch) => {
                 branch.id.ok_or_else(|| invalid("branch does not exist"))?
             }
-            Movement::Stay => return Err(invalid("checkout needs a destination")),
+            Movement::Stay | Movement::Save(_) => {
+                return Err(invalid("checkout needs a destination"))
+            }
         };
         let next = snapshot::from_commit(self.repo, id)?;
         let from = self
@@ -98,6 +101,12 @@ impl<'a> Workspace<'a> {
         self.apply(next, from, to, movement)
     }
 
+    /// Publish the new index and HEAD together using the checkout recovery journal.
+    /// No worktree path is part of the write set, including for partial saves.
+    pub fn save(self, id: ObjectId, next: Snapshot) -> io::Result<()> {
+        self.apply(next, Snapshot::new(), Snapshot::new(), Movement::Save(id))
+    }
+
     /// Only `from` paths may be removed. All previous content, including an
     /// explicitly selected restore preimage, must already exist in the store.
     pub(crate) fn apply(
@@ -111,6 +120,7 @@ impl<'a> Workspace<'a> {
         let before = tip(&self.head);
         let (after, source) = match movement {
             Movement::Stay => (before.clone(), None),
+            Movement::Save(id) => (format!("{} {id}", self.head.target()), None),
             Movement::Switch(other) => (tip(other), Some(other)),
             Movement::Advance(id, other) => (format!("{} {id}", self.head.target()), Some(other)),
         };
@@ -130,7 +140,7 @@ impl<'a> Workspace<'a> {
         plan.persist(repo)?;
         let result = (|| -> io::Result<()> {
             plan.write_files(repo)?;
-            if !matches!(movement, Movement::Stay) {
+            if matches!(movement, Movement::Switch(_) | Movement::Advance(_, _)) {
                 verify_files(repo, &plan.new)?;
             }
             if plan.old != plan.new {
@@ -139,7 +149,7 @@ impl<'a> Workspace<'a> {
             match movement {
                 Movement::Stay => (),
                 Movement::Switch(other) => refs.switch(other.target())?,
-                Movement::Advance(id, _) => refs.advance(id)?,
+                Movement::Advance(id, _) | Movement::Save(id) => refs.advance(id)?,
             }
             fs::remove_file(repo.git_dir().join(JOURNAL))
         })();
@@ -160,6 +170,11 @@ pub fn restore(
         .index
         .get(&path)
         .ok_or_else(|| invalid("restore requires a tracked index path"))?;
+    if target.intent {
+        return Err(invalid(
+            "no saved version yet; use 'cogit forget <path>' to stop tracking",
+        ));
+    }
     let mut from = Snapshot::new();
     match work::file(repo, &path)? {
         Some((actual, blob)) => {
@@ -320,7 +335,10 @@ pub fn recover(repo: &Repository) -> io::Result<&'static str> {
         if actual != plan.new {
             return Err(invalid("published HEAD but index has changed"));
         }
-        verify_files(repo, &plan.new)?;
+        // A save never writes working files; unrelated edits need not match the index.
+        if !plan.from.is_empty() || !plan.to.is_empty() {
+            verify_files(repo, &plan.new)?;
+        }
     } else {
         if tip(&head) != plan.before || (actual != plan.old && actual != plan.new) {
             return Err(invalid("HEAD or index changed; refusing recovery"));
@@ -385,6 +403,7 @@ mod tests {
     fn plan(repo: &Repository) -> Journal {
         let entry = |text: &[u8]| Tracked {
             mode: Mode::File,
+            intent: false,
             id: repo
                 .objects()
                 .write_blob(&Blob::new(text.to_vec()))
@@ -501,6 +520,36 @@ mod tests {
         assert_eq!(index::read(&repo).unwrap(), p.old);
         assert_eq!(tip(&repo.resolve_ref("HEAD").unwrap()), p.before);
         assert!(!repo.git_dir().join(JOURNAL).exists());
+    }
+
+    #[test]
+    fn interrupted_save_recovers_the_index_without_touching_later_edits() {
+        for published in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (repo, _) = Repository::init(root.path()).unwrap();
+            let mut p = plan(&repo);
+            p.from.clear();
+            p.to.clear();
+            p.persist(&repo).unwrap();
+            IndexLock::acquire(&repo)
+                .unwrap()
+                .publish(&p.old, &p.new)
+                .unwrap();
+            if published {
+                fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/elsewhere\n").unwrap();
+            }
+            fs::write(root.path().join("a"), b"not part of the save").unwrap();
+            recover(&repo).unwrap();
+            assert_eq!(
+                index::read(&repo).unwrap(),
+                if published { p.new } else { p.old }
+            );
+            assert_eq!(
+                fs::read(root.path().join("a")).unwrap(),
+                b"not part of the save"
+            );
+            assert!(!repo.git_dir().join(JOURNAL).exists());
+        }
     }
 
     #[test]

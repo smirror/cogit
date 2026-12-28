@@ -58,6 +58,7 @@ fn index_v2_matches_git_in_both_directions() {
 fn malformed_and_unsupported_index_entries_are_not_accepted() {
     let file = Tracked {
         mode: Mode::File,
+        intent: false,
         id: ObjectId::from_bytes([1; 20]),
     };
     let entries = Snapshot::from([(b"ab".to_vec(), file), (b"cd".to_vec(), file)]);

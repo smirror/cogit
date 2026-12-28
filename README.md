@@ -32,7 +32,7 @@ cogit init
 cogit config user.name "CoGit Demo"
 cogit config user.email demo@example.com
 echo "Hello" > hello.txt
-cogit pick hello.txt
+cogit track hello.txt
 cogit
 cogit save "First commit"
 cogit log --oneline
@@ -45,13 +45,16 @@ cogit log --oneline
 | To… | Run |
 | --- | --- |
 | See your branch, changes and next steps | `cogit` |
-| Choose the current contents of a file or directory | `cogit pick <path>` |
-| Undo that choice without changing the files | `cogit unpick <path>` |
-| Review picked changes or later edits | `cogit diff --staged` or `cogit diff` |
-| Record only what you picked | `cogit save "message"` |
+| Start tracking a new file | `cogit track <path>` |
+| Stop tracking a file but keep it on disk | `cogit forget <path>` |
+| Review tracked changes since the last save | `cogit diff` |
+| Record all tracked changes | `cogit save "message"` |
+| Record just one file or directory | `cogit save "message" <path>` |
 | Switch to a branch, creating it if needed | `cogit switch <name>` |
 
-`pick` captures a version, not just a filename. If you edit the file again, run `pick` again to include that edit. `pick .` and `unpick .` apply to the current directory and its descendants. The older `add`, `commit -m`, `save -m` and compact `status` commands still work.
+**Track once, then just save.** `track` registers a name, not a version. Edit `hello.txt` again, then run `cogit save "Update greeting"`. The current contents are saved. New files stay out until you track them. `track .` registers all currently present, non-ignored files under this directory, not files you create later. See [tracking and selective saves](docs/tracking.md).
+
+Upgrading? If the overview says **Picked for save**, a previous `pick`, `add` or Git operation has already selected content. CoGit preserves that version for the next save instead of replacing it with later edits. See [compatibility](docs/tracking.md#existing-picks).
 
 ## Compare with Git
 
@@ -59,7 +62,7 @@ The following two optional walkthroughs require Git. Run each from the source ro
 
 ### Commit what you staged
 
-The **index** is the snapshot you are preparing to commit. Here you pick `A`, then edit the file to contain `B`. `save` records the index, leaving the later edit on disk.
+This exercise uses the older `pick` command to demonstrate how Git’s **index** stores a particular version. Here you pick `A`, then edit the file to contain `B`. `save` records the existing pick, leaving the later edit on disk. With `track` instead of `pick`, it would record `B`.
 
 ```sh
 cargo build --locked
@@ -91,7 +94,7 @@ cargo build --locked
   "$cogit" save 'record B'
   "$cogit" switch topic          # Creates topic at the current commit
   printf 'example\n' > extra
-  "$cogit" pick extra
+  "$cogit" track extra
   "$cogit" save 'add extra'
   "$cogit" switch main
   "$cogit" merge topic           # Fast-forward
@@ -156,9 +159,10 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 | [Create a repository](docs/repository.md) | `init` |
 | [Set a local commit identity](docs/config.md) | `config` |
 | [Store and inspect objects](docs/objects.md) | `hash-object` (`hash`), `cat-file` (`cat`), `mktree`, `ls-tree` (`ls`) |
-| [Choose what to record](docs/staging.md) | `pick` (`add`), `unpick`, `rm`, `ls-files`, `write-tree` |
+| [Manage tracked paths](docs/tracking.md) | `track`, `forget`, `rm` |
+| [Explore Git’s index](docs/staging.md) | `ls-files`, `write-tree`, legacy `pick` / `unpick` |
 | [Review changes](docs/status-diff.md) | `cogit` (no arguments), `status` (`st`), `diff`, `diff --cached` |
-| [Record a snapshot](docs/commits.md) | `save` (`commit`), `commit-tree` |
+| [Record a snapshot](docs/commits.md) | `save`, `commit-tree` |
 | [Read history and inspect refs](docs/history.md) | `log` (`history`), `rev-parse` (`rev`), `update-ref` |
 | [Create or switch branches](docs/branches.md) | `branch`, `switch` |
 | [Integrate independent changes](docs/merge.md) | `merge` |
@@ -175,7 +179,7 @@ CoGit implements a subset of Git's storage formats and workflows, not a drop-in 
 | Files | Arbitrary bytes; regular files (`100644`), executables (`100755`), directories (`40000`) | Filters, LFS, tracking empty directories |
 | Objects | SHA-1, loose zlib-compressed blobs, trees, and commits; up to 128 MiB per object body | SHA-256, packs, garbage collection, network protocols |
 | History | Loose refs, symbolic/unborn/detached HEAD, multiple parents, minute offsets, multiline messages | Packed refs, reflogs, extra headers such as signatures, non-UTF-8 headers, NUL in messages |
-| Index | Version 2, stage 0; a [limited set of ignore rules](docs/staging.md#ignore-rules) | Unmerged stages, special entry flags, required extensions |
+| Index | Version 2, plus version 3 for intent-to-add; [limited ignore rules](docs/staging.md#ignore-rules) | Unmerged stages, other special flags, required extensions |
 | Merge | Fast-forward or independent path changes from a single best common ancestor | Line merging, rename detection, multiple merge bases, rebase |
 
 Worktree updates are **not atomic across files**. If an update stops partway through, stop writing and follow the [recovery guide](docs/recovery.md) before retrying.

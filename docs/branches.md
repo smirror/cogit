@@ -8,7 +8,7 @@
 cogit switch topic
 cogit branch
 printf 'on topic\n' > extra
-cogit pick extra
+cogit track extra
 topic_tip=$(cogit save 'add extra')
 cogit switch main
 test ! -e extra
@@ -20,7 +20,7 @@ The first listing marks `topic` with `*`, the second marks `main`. The file `ext
 ## Before switching
 
 - Make a first commit before creating a branch. Use a short local name such as `topic` or `feature/docs`, not `refs/heads/topic`, `HEAD`, or a full object ID.
-- Run `cogit` to check for picked changes and edits to tracked files. Both block a change of branch, even when creating a new branch. Save the changes on the current branch or back them up first.
+- Run `cogit` to check for tracked changes. Pending changes block a change of branch, even when creating a new branch. Save the changes on the current branch or back them up first.
 - Check the spelling of the name: a valid but mistyped name creates a new branch. CoGit reports whether it created the branch or switched to an existing one.
 - Untracked files can stay unless a target path would overwrite them. This includes ignored files. Move a conflicting file outside the worktree before retrying.
 - A symlink, unsafe name, or file blocking a required directory can also stop the operation. CoGit checks every component, including names below directories that do not exist yet. See [path limits](../README.md#compatibility).
