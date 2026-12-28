@@ -1,5 +1,4 @@
-use cogit::object::id::ObjectId;
-use cogit::object::store::ObjectStore;
+use cogit::object::Object;
 use cogit::repository::Repository;
 use std::io;
 
@@ -10,12 +9,15 @@ pub enum CatFileMode {
     Pretty,
 }
 
-pub fn cat_file(object_id: &ObjectId, mode: CatFileMode) -> io::Result<Vec<u8>> {
-    let repo = Repository::discover(".")?;
-    let blob = ObjectStore::new(repo.git_dir().join("objects")).read_blob(object_id)?;
+pub fn cat_file(revision: &str, mode: CatFileMode) -> io::Result<Vec<u8>> {
+    let (_, object) = Repository::discover(".")?.revision(revision)?;
     match mode {
-        CatFileMode::Type => Ok(b"blob\n".to_vec()),
-        CatFileMode::Size => Ok(format!("{}\n", blob.size()).into_bytes()),
-        CatFileMode::Pretty => Ok(blob.content().to_vec()),
+        CatFileMode::Type => Ok(format!("{}\n", object.kind()).into_bytes()),
+        CatFileMode::Size => Ok(format!("{}\n", object.size()).into_bytes()),
+        CatFileMode::Pretty => match object {
+            Object::Blob(blob) => Ok(blob.content().to_vec()),
+            Object::Tree(tree) => tree.listing(false),
+            Object::Commit(commit) => Ok(commit.encode()),
+        },
     }
 }

@@ -1,0 +1,549 @@
+//! Worktree transactions are recoverable, not atomic across multiple paths.
+//! Lock order: repository directory, index, HEAD chain, source branch.
+use crate::index::{self, invalid, IndexLock, Snapshot, Tracked};
+use crate::object::ObjectId;
+use crate::refs::{LockedHead, ResolvedRef};
+use crate::repository::Repository;
+use crate::{snapshot, work};
+use rustix::fs::{flock, FlockOperation};
+use sha1::{Digest, Sha1};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
+
+const JOURNAL: &str = "worktree-recovery";
+const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";
+
+/// A kernel lock is released on process exit, including an interrupted checkout.
+pub fn guard(repo: &Repository, recovering: bool) -> io::Result<File> {
+    let dir = File::open(repo.git_dir())?;
+    flock(&dir, FlockOperation::NonBlockingLockExclusive)
+        .map_err(|e| io::Error::other(format!("workspace busy; retry later: {e}")))?;
+    if !recovering {
+        match fs::symlink_metadata(repo.git_dir().join(JOURNAL)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(invalid(RECOVER)),
+        }
+    }
+    Ok(dir)
+}
+
+pub struct Workspace<'a> {
+    repo: &'a Repository,
+    _guard: File,
+    lock: IndexLock<'a>,
+    pub head: ResolvedRef,
+    pub index: Snapshot,
+}
+
+pub enum Movement<'a> {
+    Stay,
+    Switch(&'a ResolvedRef),
+    Advance(ObjectId, &'a ResolvedRef),
+}
+
+impl<'a> Workspace<'a> {
+    pub fn begin(repo: &'a Repository) -> io::Result<Self> {
+        let guard = guard(repo, false)?;
+        let lock = IndexLock::acquire(repo)?;
+        Ok(Self {
+            repo,
+            _guard: guard,
+            lock,
+            head: repo.resolve_ref("HEAD")?,
+            index: index::read(repo)?,
+        })
+    }
+
+    pub fn ensure_clean(&self) -> io::Result<()> {
+        if snapshot::head(self.repo)? != self.index {
+            return Err(invalid(
+                "staged changes; commit them before switching or merging",
+            ));
+        }
+        for (path, item) in &self.index {
+            if current(self.repo, path)? != Some(*item) {
+                return Err(invalid(format!(
+                    "dirty tracked path {:?}; save your changes first",
+                    String::from_utf8_lossy(path)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn checkout(self, movement: Movement<'_>) -> io::Result<()> {
+        self.ensure_clean()?;
+        let id = match movement {
+            Movement::Advance(id, _) => id,
+            Movement::Switch(branch) => {
+                branch.id.ok_or_else(|| invalid("branch does not exist"))?
+            }
+            Movement::Stay => return Err(invalid("checkout needs a destination")),
+        };
+        let next = snapshot::from_commit(self.repo, id)?;
+        let from = self
+            .index
+            .iter()
+            .filter(|(p, v)| next.get(*p) != Some(v))
+            .map(|(p, v)| (p.clone(), *v))
+            .collect();
+        let to = next
+            .iter()
+            .filter(|(p, v)| self.index.get(*p) != Some(v))
+            .map(|(p, v)| (p.clone(), *v))
+            .collect();
+        self.apply(next, from, to, movement)
+    }
+
+    /// Only `from` paths may be removed. All previous content, including an
+    /// explicitly selected restore preimage, must already exist in the store.
+    pub(crate) fn apply(
+        self,
+        next: Snapshot,
+        from: Snapshot,
+        to: Snapshot,
+        movement: Movement<'_>,
+    ) -> io::Result<()> {
+        let repo = self.repo;
+        let before = tip(&self.head);
+        let (after, source) = match movement {
+            Movement::Stay => (before.clone(), None),
+            Movement::Switch(other) => (tip(other), Some(other)),
+            Movement::Advance(id, other) => (format!("{} {id}", self.head.target()), Some(other)),
+        };
+        let mut refs = LockedHead::acquire(repo, &self.head, source)?;
+        let plan = Journal {
+            before,
+            after,
+            old: self.index,
+            new: next,
+            from,
+            to,
+        };
+        plan.preflight(repo)?;
+        if index::read(repo)? != plan.old {
+            return Err(invalid("index changed; retry"));
+        }
+        plan.persist(repo)?;
+        let result = (|| -> io::Result<()> {
+            plan.write_files(repo)?;
+            if !matches!(movement, Movement::Stay) {
+                verify_files(repo, &plan.new)?;
+            }
+            if plan.old != plan.new {
+                self.lock.publish(&plan.old, &plan.new)?;
+            }
+            match movement {
+                Movement::Stay => (),
+                Movement::Switch(other) => refs.switch(other.target())?,
+                Movement::Advance(id, _) => refs.advance(id)?,
+            }
+            fs::remove_file(repo.git_dir().join(JOURNAL))
+        })();
+        result.map_err(|e| io::Error::other(format!("{e}; {RECOVER}")))
+    }
+}
+
+/// Restore exactly one index path. Dirty content needs explicit approval of
+/// its current ID and is backed up as a blob for interrupted-operation recovery.
+pub fn restore(
+    repo: &Repository,
+    input: &std::path::Path,
+    expected: Option<ObjectId>,
+) -> io::Result<()> {
+    let ws = Workspace::begin(repo)?;
+    let path = work::relative(repo, input)?;
+    let target = *ws
+        .index
+        .get(&path)
+        .ok_or_else(|| invalid("restore requires a tracked index path"))?;
+    let mut from = Snapshot::new();
+    match work::file(repo, &path)? {
+        Some((actual, blob)) => {
+            if expected.is_some_and(|id| id != actual.id) {
+                return Err(invalid("file changed; review diff and check hash again"));
+            }
+            if actual == target {
+                return Ok(());
+            }
+            if expected.is_none() {
+                return Err(invalid(format!("modified file; review diff and back it up, then use restore --expect {} <path>",actual.id)));
+            }
+            repo.objects().write_blob(&blob)?;
+            from.insert(path.clone(), actual);
+        }
+        None if expected.is_some() => return Err(invalid("expected file is now missing")),
+        None => (),
+    }
+    let next = ws.index.clone();
+    ws.apply(next, from, Snapshot::from([(path, target)]), Movement::Stay)
+}
+
+fn tip(head: &ResolvedRef) -> String {
+    format!(
+        "{} {}",
+        head.target(),
+        head.id.map(|id| id.to_string()).unwrap_or_default()
+    )
+}
+fn current(repo: &Repository, path: &[u8]) -> io::Result<Option<Tracked>> {
+    work::file(repo, path).map(|value| value.map(|(entry, _)| entry))
+}
+fn verify_files(repo: &Repository, files: &Snapshot) -> io::Result<()> {
+    for (path, file) in files {
+        if current(repo, path)? != Some(*file) {
+            return Err(invalid("worktree changed during operation"));
+        }
+    }
+    Ok(())
+}
+
+struct Journal {
+    before: String,
+    after: String,
+    old: Snapshot,
+    new: Snapshot,
+    from: Snapshot,
+    to: Snapshot,
+}
+
+impl Journal {
+    fn paths(&self) -> BTreeSet<&Vec<u8>> {
+        self.from.keys().chain(self.to.keys()).collect()
+    }
+
+    fn preflight(&self, repo: &Repository) -> io::Result<()> {
+        for snapshot in [&self.from, &self.to, &self.new] {
+            index::validate(snapshot)?;
+            for path in snapshot.keys() {
+                work::validate_target(path)?;
+            }
+        }
+        for file in self.from.values().chain(self.to.values()) {
+            repo.objects().read_blob(&file.id)?;
+        }
+        for path in self.paths() {
+            if current(repo, path)?.as_ref() != self.from.get(path) {
+                return Err(invalid(format!(
+                    "untracked or modified path {:?}; move it aside before retrying",
+                    String::from_utf8_lossy(path)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_files(&self, repo: &Repository) -> io::Result<()> {
+        for (p, file) in &self.from {
+            work::remove(repo, p, *file)?;
+        }
+        for (p, file) in &self.to {
+            work::create(repo, p, *file)?;
+        }
+        verify_files(repo, &self.to)
+    }
+
+    fn persist(&self, repo: &Repository) -> io::Result<()> {
+        let mut bytes = format!("COGIT1\n{}\n{}\n", self.before, self.after).into_bytes();
+        for entries in [&self.old, &self.new, &self.from, &self.to] {
+            let block = index::encode(entries)?;
+            let n = u32::try_from(block.len()).map_err(|_| invalid("recovery record too large"))?;
+            bytes.extend(n.to_be_bytes());
+            bytes.extend(block);
+        }
+        bytes.extend(Sha1::digest(&bytes));
+        let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(repo.git_dir().join(JOURNAL))
+            .map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    fn load(repo: &Repository) -> io::Result<Self> {
+        let path = repo.git_dir().join(JOURNAL);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(invalid("unsafe recovery file"));
+        }
+        let bytes = fs::read(path)?;
+        let bad = || invalid("invalid worktree recovery record; preserve it for manual inspection");
+        let (data, sum) = bytes.split_at(bytes.len().saturating_sub(20));
+        if &Sha1::digest(data)[..] != sum {
+            return Err(bad());
+        }
+        let mut lines = data.splitn(4, |&b| b == b'\n');
+        if lines.next() != Some(&b"COGIT1"[..]) {
+            return Err(bad());
+        }
+        let mut line =
+            || String::from_utf8(lines.next().ok_or_else(bad)?.to_vec()).map_err(|_| bad());
+        let before = line()?;
+        let after = line()?;
+        let mut rest = lines.next().ok_or_else(bad)?;
+        let mut block = || {
+            let (len, tail) = rest.split_first_chunk::<4>().ok_or_else(bad)?;
+            let (raw, remaining) = tail
+                .split_at_checked(u32::from_be_bytes(*len) as usize)
+                .ok_or_else(bad)?;
+            rest = remaining;
+            index::decode(raw)
+        };
+        let plan = Self {
+            before,
+            after,
+            old: block()?,
+            new: block()?,
+            from: block()?,
+            to: block()?,
+        };
+        if !rest.is_empty() {
+            return Err(bad());
+        }
+        Ok(plan)
+    }
+}
+
+/// Roll back interrupted file/index publication, or finalize if HEAD is already
+/// committed. Never overwrite edits made after the interruption.
+pub fn recover(repo: &Repository) -> io::Result<&'static str> {
+    let _guard = guard(repo, true)?;
+    let plan = Journal::load(repo)?;
+    let lock = IndexLock::acquire(repo)?;
+    let head = repo.resolve_ref("HEAD")?;
+    let _refs = LockedHead::acquire(repo, &head, None)?;
+    let actual = index::read(repo)?;
+    let done = tip(&head) == plan.after && plan.before != plan.after;
+    if done {
+        if actual != plan.new {
+            return Err(invalid("published HEAD but index has changed"));
+        }
+        verify_files(repo, &plan.new)?;
+    } else {
+        if tip(&head) != plan.before || (actual != plan.old && actual != plan.new) {
+            return Err(invalid("HEAD or index changed; refusing recovery"));
+        }
+        let mut undo = Vec::new();
+        let mut ambiguous = Vec::new();
+        for path in plan.paths() {
+            let was = plan.from.get(path).copied();
+            let now = match current(repo, path) {
+                // Older journals could contain an unrepresentable destination
+                // below a missing parent. With no preimage there is nothing to
+                // restore there. Leave that path entirely untouched.
+                Err(e)
+                    if was.is_none()
+                        && e.raw_os_error()
+                            == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error()) =>
+                {
+                    continue
+                }
+                other => other?,
+            };
+            if now == was {
+                continue;
+            }
+            // The journal records intent, not ownership. Even an exact match
+            // for `to` may have arrived after a crash before the first write.
+            if now.is_some() {
+                ambiguous.push(format!("{:?}", std::ffi::OsStr::from_bytes(path)));
+            } else if let Some(entry) = was {
+                repo.objects().read_blob(&entry.id)?;
+                undo.push((path, entry));
+            }
+        }
+        if !ambiguous.is_empty() {
+            return Err(invalid(format!(
+                "cannot identify who wrote these files; move them aside and retry cogit recover: {}",
+                ambiguous.join(", ")
+            )));
+        }
+        // Restore only missing files, with no-replace publication. Never unlink
+        // a worktree path during recovery, even if it appeared after the scan.
+        for (path, entry) in undo {
+            work::create(repo, path, entry)?;
+        }
+        if actual != plan.old {
+            lock.publish(&actual, &plan.old)?;
+        }
+    }
+    fs::remove_file(repo.git_dir().join(JOURNAL))?;
+    Ok(if done {
+        "Finished published update"
+    } else {
+        "Restored previous files and index"
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object::{blob::Blob, tree::Mode};
+
+    fn plan(repo: &Repository) -> Journal {
+        let entry = |text: &[u8]| Tracked {
+            mode: Mode::File,
+            id: repo
+                .objects()
+                .write_blob(&Blob::new(text.to_vec()))
+                .unwrap(),
+        };
+        let old = Snapshot::from([(b"old".to_vec(), entry(b"contents"))]);
+        let new = Snapshot::from([
+            (b"a".to_vec(), entry(b"first")),
+            (b"z".to_vec(), entry(b"last")),
+        ]);
+        work::create(repo, b"old", old[b"old".as_slice()]).unwrap();
+        IndexLock::acquire(repo)
+            .unwrap()
+            .publish(&Snapshot::new(), &old)
+            .unwrap();
+        Journal {
+            before: tip(&repo.resolve_ref("HEAD").unwrap()),
+            after: "refs/heads/elsewhere ".into(),
+            from: old.clone(),
+            to: new.clone(),
+            old,
+            new,
+        }
+    }
+
+    #[test]
+    fn recovery_handles_legacy_overlong_destinations_without_discarding_preimages() {
+        for path in [
+            format!("fresh/{}", "x".repeat(256)),
+            format!("fresh/{}/leaf", "y".repeat(256)),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (repo, _) = Repository::init(root.path()).unwrap();
+            let mut p = plan(&repo);
+            let entry = p.new[b"a".as_slice()];
+            p.new = Snapshot::from([(path.into_bytes(), entry)]);
+            p.to = p.new.clone();
+            assert!(p.preflight(&repo).is_err());
+            assert!(!root.path().join("fresh").exists());
+            // Simulate the old version stopping after unlink and mkdir.
+            p.persist(&repo).unwrap();
+            fs::remove_file(root.path().join("old")).unwrap();
+            fs::create_dir(root.path().join("fresh")).unwrap();
+            let user = root.path().join("fresh/notes");
+            fs::write(&user, b"keep").unwrap();
+            recover(&repo).unwrap();
+            verify_files(&repo, &p.old).unwrap();
+            assert_eq!(index::read(&repo).unwrap(), p.old);
+            assert_eq!(tip(&repo.resolve_ref("HEAD").unwrap()), p.before);
+            assert_eq!(fs::read(user).unwrap(), b"keep");
+            assert!(!repo.git_dir().join(JOURNAL).exists());
+            Workspace::begin(&repo).unwrap();
+        }
+    }
+
+    #[test]
+    fn recovery_preserves_identical_untracked_file_created_before_first_write() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(root.path()).unwrap();
+        let p = plan(&repo);
+        p.preflight(&repo).unwrap();
+        p.persist(&repo).unwrap(); // interrupted before write_files
+        let journal = repo.git_dir().join(JOURNAL);
+        let record = fs::read(&journal).unwrap();
+        let index = fs::read(repo.git_dir().join("index")).unwrap();
+        let user = root.path().join("a");
+        fs::write(&user, b"first").unwrap();
+        let ino = fs::metadata(&user).unwrap().ino();
+        assert_eq!(
+            current(&repo, b"a").unwrap(),
+            p.to.get(b"a".as_slice()).copied()
+        );
+        let result = recover(&repo);
+        assert!(user.exists(), "recovery deleted a user's identical file");
+        assert_eq!(fs::metadata(&user).unwrap().ino(), ino);
+        assert_eq!(fs::read(&user).unwrap(), b"first");
+        assert!(result.unwrap_err().to_string().contains("\"a\""));
+        assert_eq!(fs::read(&journal).unwrap(), record);
+        assert_eq!(fs::read(repo.git_dir().join("index")).unwrap(), index);
+        assert_eq!(tip(&repo.resolve_ref("HEAD").unwrap()), p.before);
+        verify_files(&repo, &p.old).unwrap();
+        let saved = root.path().join("saved");
+        fs::rename(user, &saved).unwrap();
+        recover(&repo).unwrap();
+        assert_eq!(fs::read(saved).unwrap(), b"first");
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn late_collision_keeps_user_bytes_and_recovery_restores_partial_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(root.path()).unwrap();
+        let p = plan(&repo);
+        let lock = guard(&repo, false).unwrap();
+        assert!(guard(&repo, false).is_err());
+        p.preflight(&repo).unwrap();
+        p.persist(&repo).unwrap();
+        fs::write(root.path().join("z"), b"late arrival").unwrap();
+        assert!(p.write_files(&repo).is_err());
+        drop(lock);
+        assert_eq!(fs::read(root.path().join("a")).unwrap(), b"first");
+        assert!(!root.path().join("old").exists());
+        assert!(guard(&repo, false).is_err());
+        let message = recover(&repo).unwrap_err().to_string();
+        assert!(message.contains("\"a\"") && message.contains("\"z\""));
+        assert!(!root.path().join("old").exists());
+        assert_eq!(fs::read(root.path().join("z")).unwrap(), b"late arrival");
+        fs::rename(root.path().join("a"), root.path().join("saved-a")).unwrap();
+        fs::rename(root.path().join("z"), root.path().join("saved")).unwrap();
+        recover(&repo).unwrap();
+        assert_eq!(fs::read(root.path().join("old")).unwrap(), b"contents");
+        assert!(!root.path().join("a").exists());
+        assert_eq!(index::read(&repo).unwrap(), p.old);
+        assert_eq!(tip(&repo.resolve_ref("HEAD").unwrap()), p.before);
+        assert!(!repo.git_dir().join(JOURNAL).exists());
+    }
+
+    #[test]
+    fn recovery_distinguishes_before_and_after_head_publication() {
+        for published in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (repo, _) = Repository::init(root.path()).unwrap();
+            let p = plan(&repo);
+            p.persist(&repo).unwrap();
+            p.write_files(&repo).unwrap();
+            IndexLock::acquire(&repo)
+                .unwrap()
+                .publish(&p.old, &p.new)
+                .unwrap();
+            if published {
+                fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/elsewhere\n").unwrap();
+            } else {
+                assert!(recover(&repo).is_err());
+                assert_eq!(index::read(&repo).unwrap(), p.new);
+                verify_files(&repo, &p.new).unwrap();
+                for name in ["a", "z"] {
+                    fs::rename(
+                        root.path().join(name),
+                        root.path().join(format!("saved-{name}")),
+                    )
+                    .unwrap();
+                }
+            }
+            recover(&repo).unwrap();
+            let expected = if published { p.new } else { p.old };
+            assert_eq!(index::read(&repo).unwrap(), expected);
+            verify_files(&repo, &expected).unwrap();
+        }
+    }
+
+    #[test]
+    fn recheck_before_removal_rejects_changed_preimage() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(root.path()).unwrap();
+        let p = plan(&repo);
+        p.preflight(&repo).unwrap();
+        fs::write(root.path().join("old"), b"edited").unwrap();
+        assert!(p.write_files(&repo).is_err());
+        assert_eq!(fs::read(root.path().join("old")).unwrap(), b"edited");
+    }
+}

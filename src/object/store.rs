@@ -1,3 +1,4 @@
+use super::{digest, invalid as invalid_object, Object};
 use crate::object::blob::Blob;
 use crate::object::id::ObjectId;
 use flate2::bufread::ZlibDecoder;
@@ -8,8 +9,9 @@ use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Maximum in-memory blob size accepted by this educational implementation.
-pub const MAX_BLOB_SIZE: u64 = 128 * 1024 * 1024;
+/// Maximum uncompressed payload of a single object.
+pub const MAX_OBJECT_SIZE: u64 = 128 * 1024 * 1024;
+pub const MAX_BLOB_SIZE: u64 = MAX_OBJECT_SIZE;
 const MAX_HEADER_SIZE: usize = 128;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -32,7 +34,21 @@ impl ObjectStore {
                 "blob exceeds the supported size limit",
             ));
         }
-        let object_id = blob.object_id();
+        self.write_raw(&blob.as_bytes())
+    }
+
+    pub fn write(&self, object: &Object) -> io::Result<ObjectId> {
+        if object.size() as u64 > MAX_OBJECT_SIZE {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "object exceeds the supported size limit",
+            ));
+        }
+        self.write_raw(&object.as_bytes())
+    }
+
+    fn write_raw(&self, raw: &[u8]) -> io::Result<ObjectId> {
+        let object_id = digest(raw);
         let path = self.path_for(&object_id);
         let parent = path
             .parent()
@@ -41,14 +57,14 @@ impl ObjectStore {
         ensure_directory(parent)?;
 
         if path_exists(&path)? {
-            self.check_existing_blob(&path, &object_id, blob)?;
+            self.check_existing(&object_id, raw)?;
             return Ok(object_id);
         }
 
         let (temp_path, file) = create_temporary_file(parent)?;
         let temp = TemporaryObjectFile(temp_path);
         let mut encoder = ZlibEncoder::new(file, Compression::default());
-        encoder.write_all(&blob.as_bytes())?;
+        encoder.write_all(raw)?;
         let file = encoder.finish()?;
         file.sync_all()?;
         drop(file);
@@ -56,7 +72,7 @@ impl ObjectStore {
         match fs::hard_link(&temp.0, &path) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                self.check_existing_blob(&path, &object_id, blob)?;
+                self.check_existing(&object_id, raw)?;
             }
             Err(error) => return Err(error),
         }
@@ -65,6 +81,46 @@ impl ObjectStore {
 
     /// Read, decompress, and verify a blob from its fanout path.
     pub fn read_blob(&self, object_id: &ObjectId) -> io::Result<Blob> {
+        match self.read(object_id)? {
+            Object::Blob(blob) => Ok(blob),
+            _ => Err(invalid_object("expected a blob")),
+        }
+    }
+
+    pub fn read(&self, object_id: &ObjectId) -> io::Result<Object> {
+        match self.read_loose(object_id) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let pack = self.root.join("pack");
+                match require_directory(&pack) {
+                    Ok(()) => {
+                        for entry in fs::read_dir(pack)? {
+                            if entry?
+                                .path()
+                                .extension()
+                                .is_some_and(|s| s == "pack" || s == "idx")
+                            {
+                                return Err(io::Error::new(
+                                    ErrorKind::Unsupported,
+                                    format!(
+                                        "no loose object {object_id}; pack files are unsupported"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+                Err(io::Error::new(
+                    ErrorKind::NotFound,
+                    format!("missing loose object {object_id}; check the full ID"),
+                ))
+            }
+            result => result,
+        }
+    }
+
+    fn read_loose(&self, object_id: &ObjectId) -> io::Result<Object> {
         let path = self.path_for(object_id);
         require_directory(&self.root)?;
         require_directory(
@@ -82,7 +138,7 @@ impl ObjectStore {
         let file = File::open(&path)?;
         let compressed_size = file.metadata()?.len();
         let decoder = ZlibDecoder::new(BufReader::new(file));
-        let max_uncompressed = MAX_BLOB_SIZE + MAX_HEADER_SIZE as u64;
+        let max_uncompressed = MAX_OBJECT_SIZE + MAX_HEADER_SIZE as u64;
         let mut raw = Vec::new();
         let mut limited = decoder.take(max_uncompressed + 1);
         // Draining forces flate2 to observe StreamEnd; a truncated zlib trailer is an error.
@@ -95,49 +151,12 @@ impl ObjectStore {
             return Err(invalid_object("object has trailing compressed data"));
         }
 
-        let separator = raw
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or_else(|| invalid_object("object header is missing its NUL separator"))?;
-        if separator > MAX_HEADER_SIZE {
+        if digest(&raw) != *object_id {
             return Err(invalid_object(
-                "object header exceeds the supported size limit",
+                "loose object does not match its requested ID",
             ));
         }
-        let header = &raw[..separator];
-        let size_bytes = header
-            .strip_prefix(b"blob ")
-            .ok_or_else(|| invalid_object("object is not a blob or has an invalid header"))?;
-        if size_bytes.is_empty() || !size_bytes.iter().all(u8::is_ascii_digit) {
-            return Err(invalid_object("blob header has an invalid byte length"));
-        }
-        if size_bytes.len() > 1 && size_bytes[0] == b'0' {
-            return Err(invalid_object(
-                "blob header has a non-canonical byte length",
-            ));
-        }
-        let declared_size = std::str::from_utf8(size_bytes)
-            .map_err(|_| invalid_object("blob byte length is not ASCII"))?
-            .parse::<u64>()
-            .map_err(|_| invalid_object("blob byte length is out of range"))?;
-        if declared_size > MAX_BLOB_SIZE {
-            return Err(invalid_object("blob exceeds the supported size limit"));
-        }
-
-        let content = raw.split_off(separator + 1);
-        if declared_size != content.len() as u64 {
-            return Err(invalid_object(format!(
-                "blob header declares {declared_size} bytes but contains {}",
-                content.len()
-            )));
-        }
-        let blob = Blob::new(content);
-        if blob.object_id() != *object_id {
-            return Err(invalid_object(
-                "blob contents do not match the requested object ID",
-            ));
-        }
-        Ok(blob)
+        Object::decode(raw)
     }
 
     fn path_for(&self, object_id: &ObjectId) -> PathBuf {
@@ -145,18 +164,11 @@ impl ObjectStore {
         self.root.join(&hex[..2]).join(&hex[2..])
     }
 
-    fn check_existing_blob(
-        &self,
-        path: &Path,
-        object_id: &ObjectId,
-        expected: &Blob,
-    ) -> io::Result<()> {
-        let existing = self.read_blob(object_id)?;
-        if existing != *expected {
-            return Err(invalid_object(format!(
-                "existing object at {} does not match its ID",
-                path.display()
-            )));
+    fn check_existing(&self, object_id: &ObjectId, expected: &[u8]) -> io::Result<()> {
+        if self.read(object_id)?.as_bytes() != expected {
+            return Err(invalid_object(
+                "existing object differs from requested contents",
+            ));
         }
         Ok(())
     }
@@ -221,8 +233,4 @@ impl Drop for TemporaryObjectFile {
             let _ = fs::remove_file(&self.0);
         }
     }
-}
-
-fn invalid_object(message: impl Into<String>) -> io::Error {
-    io::Error::new(ErrorKind::InvalidData, message.into())
 }

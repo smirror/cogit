@@ -22,4 +22,7 @@ jobs:
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --all-targets --all-features
+      - name: Test Git interop, recovery and CLI workflows
+        run: cargo test --locked --all-targets --all-features
+      - name: Run README walkthroughs in isolated worktrees
+        run: python3 scripts/check_readme.py

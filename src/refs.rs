@@ -1,0 +1,339 @@
+//! Loose references. Every ref path is relative to a validated repository;
+//! never let a symbolic ref or a filesystem symlink escape that directory.
+use crate::object::store::ObjectStore;
+use crate::object::{Object, ObjectId};
+use crate::repository::Repository;
+use rustix::fs::{mkdirat, open, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+use rustix::io::Errno;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
+
+const MAX_DEPTH: usize = 16;
+const MAX_REF_BYTES: u64 = 4096;
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct ResolvedRef {
+    chain: Vec<String>,
+    pub id: Option<ObjectId>,
+}
+
+impl ResolvedRef {
+    pub fn target(&self) -> &str {
+        self.chain.last().unwrap()
+    }
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, message.into())
+}
+
+fn validate(name: &str) -> io::Result<()> {
+    if name == "HEAD" {
+        return Ok(());
+    }
+    if !name.starts_with("refs/")
+        || name.len() > MAX_REF_BYTES as usize - 6
+        || name.contains("..")
+        || name.contains("@{")
+        || name.ends_with('.')
+        || name
+            .bytes()
+            .any(|c| c <= b' ' || c == 127 || b"~^:?*[\\".contains(&c))
+        || name.split('/').any(|s| {
+            s.is_empty() || s.starts_with('.') || s.to_ascii_lowercase().ends_with(".lock")
+        })
+    {
+        return Err(invalid(format!(
+            "invalid ref name {name:?}; use HEAD or refs/<namespace>/<name>"
+        )));
+    }
+    Ok(())
+}
+
+/// Open one component at a time without following links. Keep the directory
+/// descriptor for both creating the lock and publishing it by rename.
+fn parent<'a>(repo: &Repository, name: &'a str, create: bool) -> io::Result<(File, &'a str)> {
+    validate(name)?;
+    let mut dir = open(repo.git_dir(), DIRECTORY, Mode::empty())?;
+    let mut components = name.split('/');
+    let leaf = components.next_back().unwrap();
+    for part in components {
+        dir = match openat(&dir, part, DIRECTORY, Mode::empty()) {
+            Err(Errno::NOENT) if create => {
+                match mkdirat(&dir, part, Mode::from_raw_mode(0o777)) {
+                    Ok(()) | Err(Errno::EXIST) => (),
+                    Err(e) => return Err(e.into()),
+                }
+                openat(&dir, part, DIRECTORY, Mode::empty())?
+            }
+            result => result?,
+        };
+    }
+    Ok((dir.into(), leaf))
+}
+
+fn read_loose(repo: &Repository, name: &str) -> io::Result<String> {
+    let (dir, leaf) = parent(repo, name, false)?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = File::from(openat(dir, leaf, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(invalid("expected a regular loose ref file"));
+    }
+    let mut line = String::new();
+    file.take(MAX_REF_BYTES + 1).read_to_string(&mut line)?;
+    if line.len() as u64 > MAX_REF_BYTES {
+        return Err(invalid("oversized loose ref"));
+    }
+    if line.ends_with('\n') {
+        line.pop();
+    }
+    Ok(line)
+}
+
+impl Repository {
+    pub fn objects(&self) -> ObjectStore {
+        ObjectStore::new(self.git_dir().join("objects"))
+    }
+
+    /// Resolve symbolic chains. A missing loose target is distinct from a
+    /// malformed ref or a target which might be present only in packed-refs.
+    pub fn resolve_ref(&self, name: &str) -> io::Result<ResolvedRef> {
+        let mut chain = vec![name.to_owned()];
+        loop {
+            let current = chain.last().unwrap();
+            let line = match read_loose(self, current) {
+                Err(e) if e.kind() == ErrorKind::NotFound && current != "HEAD" => {
+                    match fs::symlink_metadata(self.git_dir().join("packed-refs")) {
+                        Ok(_) => {
+                            return Err(io::Error::new(
+                                ErrorKind::Unsupported,
+                                "packed-refs unsupported; cannot determine missing loose ref",
+                            ))
+                        }
+                        Err(e) if e.kind() == ErrorKind::NotFound => {
+                            return Ok(ResolvedRef { chain, id: None })
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                other => other?,
+            };
+            if let Some(next) = line.strip_prefix("ref: ") {
+                if !next.starts_with("refs/")
+                    || chain.len() >= MAX_DEPTH
+                    || chain.iter().any(|s| s == next)
+                {
+                    return Err(invalid("invalid, cyclic or too deep symbolic reference"));
+                }
+                chain.push(next.to_owned());
+                continue;
+            }
+            let id: ObjectId = line
+                .parse()
+                .map_err(|_| invalid(format!("invalid object ID in {current}")))?;
+            if id.as_bytes() == &[0; 20] {
+                return Err(invalid("null object ID in ref"));
+            }
+            return Ok(ResolvedRef {
+                chain,
+                id: Some(id),
+            });
+        }
+    }
+
+    /// Accept only full OIDs, HEAD, full refs and short local branch names.
+    pub fn revision(&self, spec: &str) -> io::Result<(ObjectId, Object)> {
+        let id = if let Ok(id) = spec.parse::<ObjectId>() {
+            id
+        } else {
+            let name = if spec == "HEAD" || spec.starts_with("refs/") {
+                spec.to_owned()
+            } else {
+                format!("refs/heads/{spec}")
+            };
+            let resolved = self.resolve_ref(&name)?;
+            resolved.id.ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::NotFound,
+                    format!(
+                        "unborn or missing ref {}; supply an existing branch or full ID",
+                        resolved.target()
+                    ),
+                )
+            })?
+        };
+        Ok((id, self.objects().read(&id)?))
+    }
+
+    /// Compare-and-swap: None requires a new ref, never an unconditional write.
+    pub fn update_ref(
+        &self,
+        name: &str,
+        new: ObjectId,
+        expected: Option<ObjectId>,
+    ) -> io::Result<()> {
+        let before = self.resolve_ref(name)?;
+        if before.id != expected {
+            return Err(changed());
+        }
+        self.update_resolved(&before, new)
+    }
+
+    /// Require the same entire symbolic chain as the caller read, even if two
+    /// branches happen to point to the same commit.
+    pub fn update_resolved(&self, before: &ResolvedRef, new: ObjectId) -> io::Result<()> {
+        let object = self.objects().read(&new)?;
+        if before
+            .chain
+            .iter()
+            .any(|n| n == "HEAD" || n.starts_with("refs/heads/"))
+            && !matches!(object, Object::Commit(_))
+        {
+            return Err(invalid("HEAD and local branches must point to a commit"));
+        }
+        self.publish(before, new)
+    }
+
+    fn publish(&self, before: &ResolvedRef, new: ObjectId) -> io::Result<()> {
+        // Lock the symbolic links as well: a concurrent switch must not redirect
+        // an update. Acquisition is non-blocking; on failure drop only our locks.
+        let mut locks = Vec::new();
+        for name in &before.chain {
+            locks.push(RefLock::acquire(self, name)?);
+        }
+        if self.resolve_ref(&before.chain[0])? != *before {
+            return Err(changed());
+        }
+        locks.last_mut().unwrap().publish(new)
+    }
+}
+
+/// Hold both the current symbolic chain and the branch being read while a
+/// checkout or merge prepares its files. The last operation publishes HEAD.
+pub(crate) struct LockedHead<'a> {
+    locks: Vec<RefLock<'a>>,
+    leaf: usize,
+}
+
+impl<'a> LockedHead<'a> {
+    pub fn acquire(
+        repo: &Repository,
+        head: &'a ResolvedRef,
+        source: Option<&'a ResolvedRef>,
+    ) -> io::Result<Self> {
+        let mut locks = Vec::new();
+        for name in &head.chain {
+            locks.push(RefLock::acquire(repo, name)?);
+        }
+        let leaf = locks.len() - 1;
+        if let Some(source) = source {
+            for name in &source.chain {
+                if !head.chain.contains(name) {
+                    locks.push(RefLock::acquire(repo, name)?);
+                }
+            }
+            if repo.resolve_ref(&source.chain[0])? != *source {
+                return Err(changed());
+            }
+        }
+        if repo.resolve_ref("HEAD")? != *head {
+            return Err(changed());
+        }
+        Ok(Self { locks, leaf })
+    }
+
+    pub fn switch(&mut self, target: &str) -> io::Result<()> {
+        validate(target)?;
+        self.locks[0].publish(format!("ref: {target}"))
+    }
+
+    pub fn advance(&mut self, id: ObjectId) -> io::Result<()> {
+        self.locks[self.leaf].publish(id)
+    }
+}
+
+fn changed() -> io::Error {
+    io::Error::new(
+        ErrorKind::AlreadyExists,
+        "ref changed; check rev-parse and retry with the current ID",
+    )
+}
+
+struct RefLock<'a> {
+    dir: File,
+    leaf: &'a str,
+    lock: String,
+    file: File,
+    published: bool,
+}
+
+impl<'a> RefLock<'a> {
+    fn acquire(repo: &Repository, name: &'a str) -> io::Result<Self> {
+        let (dir, leaf) = parent(repo, name, true)?;
+        let lock = format!("{leaf}.lock");
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file = openat(&dir, lock.as_str(), flags, Mode::from_raw_mode(0o666)).map_err(|e| {
+            if e == Errno::EXIST {
+                io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    format!("{name} locked; retry after the other writer finishes"),
+                )
+            } else {
+                e.into()
+            }
+        })?;
+        Ok(Self {
+            dir,
+            leaf,
+            lock,
+            file: file.into(),
+            published: false,
+        })
+    }
+
+    fn publish(&mut self, value: impl std::fmt::Display) -> io::Result<()> {
+        writeln!(self.file, "{value}")?;
+        self.file.sync_all()?;
+        renameat(&self.dir, self.lock.as_str(), &self.dir, self.leaf)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for RefLock<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = unlinkat(&self.dir, self.lock.as_str(), AtFlags::empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lock_time_recheck_catches_changed_oid_and_retargeted_head() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(root.path()).unwrap();
+        let before = repo.resolve_ref("HEAD").unwrap();
+        let heads = repo.git_dir().join("refs/heads");
+        let other = ObjectId::from_bytes([1; 20]);
+        let new = ObjectId::from_bytes([2; 20]);
+        fs::write(heads.join("main"), other.to_string()).unwrap();
+        assert!(repo.publish(&before, new).is_err());
+        assert_eq!(repo.resolve_ref("HEAD").unwrap().id, Some(other));
+        let before = repo.resolve_ref("HEAD").unwrap();
+        fs::write(heads.join("topic"), other.to_string()).unwrap();
+        fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/topic\n").unwrap();
+        assert!(repo.publish(&before, new).is_err());
+        assert_eq!(repo.resolve_ref("HEAD").unwrap().id, Some(other));
+        assert_eq!(repo.resolve_ref("refs/heads/main").unwrap().id, Some(other));
+        assert!(!repo.git_dir().join("HEAD.lock").exists());
+        assert!(!heads.join("main.lock").exists());
+    }
+}
