@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Only listed commands are currently implemented. See README.md for planned features."
+    after_help = "Start with init. Store files with hash -w, build a tree with mktree, then use commit-tree.\nOnly update-ref moves a branch. See README.md for the full example.\nOnly listed commands are currently implemented."
 )]
 enum Command {
     /// Initialize or repair .cogit in the current directory.
@@ -31,7 +31,17 @@ enum Command {
     /// Resolve HEAD, a local branch, full ref or full object ID.
     #[command(visible_alias = "rev")]
     RevParse { revision: String },
-    /// Move a loose ref only if its current ID matches OLD. Does not touch files.
+    /// Show each reachable commit once, breadth first in parent order.
+    #[command(visible_alias = "history")]
+    Log {
+        /// Starting commit ID, branch or full ref.
+        #[arg(default_value = "HEAD")]
+        revision: String,
+        /// Print only the full ID and first message line.
+        #[arg(long)]
+        oneline: bool,
+    },
+    /// Move a loose ref only if its current ID matches OLD. Leaves worktree files alone.
     UpdateRef {
         /// HEAD or a full refs/... name.
         name: String,
@@ -91,6 +101,7 @@ struct CatFileModeArgs {
 fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
+        Command::Log { revision, oneline } => cmd::log::log(&revision, oneline),
         Command::RevParse { revision } => {
             let (id, _) = Repository::discover(".")?.revision(&revision)?;
             Ok(format!("{id}\n").into_bytes())
