@@ -30,10 +30,7 @@ pub fn create(
             return Err(input("each -p must name a commit"));
         }
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| input("invalid system time"))?
-        .as_secs();
+    let now = timestamp()?;
     let config = UserConfig::read(repo)?;
     let author = identity("AUTHOR", now, &config)?;
     let committer = identity("COMMITTER", now, &config)?;
@@ -55,6 +52,17 @@ pub fn create(
     validate_git_text(&message)?;
     let commit = Commit::new(tree, parents, author, committer, message)?;
     store.write(&Object::Commit(commit))
+}
+
+fn timestamp() -> io::Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .map_err(|_| input("invalid system time"))
+}
+
+pub(super) fn committer(repo: &Repository) -> io::Result<Signature> {
+    identity("COMMITTER", timestamp()?, &UserConfig::read(repo)?)
 }
 
 fn identity(role: &str, now: u64, config: &UserConfig) -> io::Result<Signature> {

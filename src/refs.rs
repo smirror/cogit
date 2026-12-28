@@ -25,6 +25,21 @@ impl ResolvedRef {
     pub fn target(&self) -> &str {
         self.chain.last().unwrap()
     }
+
+    /// History edits may change one ordinary local branch, never detached
+    /// HEAD, a tag, or the target of a branch alias.
+    pub fn local_tip(&self) -> io::Result<ObjectId> {
+        if self.chain.len() != 2
+            || self.chain[0] != "HEAD"
+            || !self.target().starts_with("refs/heads/")
+        {
+            return Err(invalid(
+                "history edits require HEAD to point directly to a local branch",
+            ));
+        }
+        self.id
+            .ok_or_else(|| invalid("no save to edit on this branch"))
+    }
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -278,6 +293,37 @@ impl<'a> LockedHead<'a> {
 
     pub fn advance(&mut self, id: ObjectId) -> io::Result<()> {
         self.locks[self.leaf].publish(id)
+    }
+
+    /// Establish a durable name before changing the index or the branch tip.
+    /// Repeating an edit of the same commit can reuse its exact backup only.
+    pub fn back_up_tip(&self, repo: &Repository, head: &ResolvedRef) -> io::Result<()> {
+        let old = head.local_tip()?;
+        match fs::symlink_metadata(repo.git_dir().join("packed-refs")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(invalid("cannot edit history with packed-refs")),
+        }
+        let name = format!("refs/cogit/backup/{old}");
+        let mut lock = RefLock::acquire(repo, &name)?;
+        let backup = repo.resolve_ref(&name)?;
+        if backup.target() != name || backup.id.is_some_and(|id| id != old) {
+            return Err(invalid(format!(
+                "unexpected backup ref {name}; refusing to overwrite it"
+            )));
+        }
+        if backup.id.is_none() {
+            lock.publish(old)?;
+        }
+        Ok(())
+    }
+
+    /// Undo the first save. Keep symbolic HEAD; only its locked loose target
+    /// disappears. The lock file stays in place until the transaction ends.
+    pub fn make_unborn(&self) -> io::Result<()> {
+        let branch = &self.locks[self.leaf];
+        unlinkat(&branch.dir, branch.leaf, AtFlags::empty())?;
+        Ok(())
     }
 }
 

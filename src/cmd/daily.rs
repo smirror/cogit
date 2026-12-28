@@ -212,17 +212,41 @@ pub fn diff(cached: bool, name_status: bool) -> io::Result<Vec<u8>> {
         };
         (old, current)
     };
+    let mode = if name_status {
+        DiffMode::NameStatus
+    } else if cached {
+        DiffMode::Stored
+    } else {
+        DiffMode::Worktree
+    };
     let mut out = Vec::new();
-    for path in union(&old, &new) {
+    append_diff(&mut out, &repo, &old, &new, mode)?;
+    Ok(out)
+}
+
+pub(super) enum DiffMode {
+    NameStatus,
+    Stored,
+    Worktree,
+}
+
+pub(super) fn append_diff(
+    out: &mut Vec<u8>,
+    repo: &Repository,
+    old: &Snapshot,
+    new: &Snapshot,
+    mode: DiffMode,
+) -> io::Result<()> {
+    for path in union(old, new) {
         let a = old.get(path);
         let b = new.get(path);
         let kind = change(a, b);
         if kind == b' ' {
             continue;
         }
-        if name_status {
+        if matches!(mode, DiffMode::NameStatus) {
             out.extend([kind, b'\t']);
-            quote_name(&mut out, path)?;
+            quote_name(out, path)?;
             out.push(b'\n');
             continue;
         }
@@ -241,8 +265,8 @@ pub fn diff(cached: bool, name_status: bool) -> io::Result<Vec<u8>> {
         let left = a.map(|t| repo.objects().read_blob(&t.id)).transpose()?;
         let right = match b {
             None => None,
-            Some(t) if cached => Some(repo.objects().read_blob(&t.id)?),
-            Some(t) => match work::file(&repo, path)? {
+            Some(t) if matches!(mode, DiffMode::Stored) => Some(repo.objects().read_blob(&t.id)?),
+            Some(t) => match work::file(repo, path)? {
                 Some((actual, blob)) if actual == *t => Some(blob),
                 _ => return Err(io::Error::other("worktree changed during diff; retry")),
             },
@@ -277,5 +301,5 @@ pub fn diff(cached: bool, name_status: bool) -> io::Result<Vec<u8>> {
             lines.unified_diff().header(&old_label, &new_label)
         )?;
     }
-    Ok(out)
+    Ok(())
 }

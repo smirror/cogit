@@ -75,6 +75,21 @@ enum Command {
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
+    /// Replace the last local save with current tracked changes and an optional message.
+    #[command(
+        after_help = "Without a message, keep the original one. Run 'cogit diff' first: all tracked changes are included. Use only on unpublished, non-merge saves."
+    )]
+    Amend {
+        #[arg(conflicts_with = "option_message")]
+        message: Option<String>,
+        #[arg(short = 'm', long = "message", value_name = "MESSAGE")]
+        option_message: Option<String>,
+    },
+    /// Undo the last local save without changing working files or tracked names.
+    #[command(
+        after_help = "Use only on unpublished, non-merge saves. The first save can also be undone. Run 'cogit diff' to review changes before saving again."
+    )]
+    Unsave,
     /// Compatibility: pick the current version for the next commit.
     #[command(hide = true, alias = "add")]
     Pick(Paths),
@@ -116,6 +131,12 @@ enum Command {
         cached: bool,
         #[arg(long)]
         name_status: bool,
+    },
+    /// Show one save and its changes relative to its first parent.
+    Show {
+        /// Commit ID, branch or full ref.
+        #[arg(default_value = "HEAD")]
+        revision: String,
     },
     /// Show each reachable commit once, breadth first in parent order.
     #[command(visible_alias = "history")]
@@ -263,6 +284,12 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         }
         Command::Save { args, paths } => cmd::daily::save(args.text(), &paths, false),
         Command::Commit(args) => cmd::daily::save(args.text(), &[], true),
+        Command::Amend {
+            message,
+            option_message,
+        } => cmd::rewrite::amend(message.or(option_message)),
+        Command::Unsave => cmd::rewrite::unsave(),
+        Command::Show { revision } => cmd::log::show(&revision),
         Command::Status => cmd::daily::status(false),
         Command::Diff {
             cached,

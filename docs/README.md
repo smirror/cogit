@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Interrupted an update? Start here](recovery.md)
 
-- **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md).
+- **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md) and [editing the last local save](editing-saves.md).
 - **Learn Git internals:** [Follow one file](#follow-the-file) from the working directory into a commit, then inspect a two-branch merge. Use a fresh practice directory for this sequence, separate from the tracking examples.
 - **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
 
@@ -25,7 +25,7 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | 3. [Git index](staging.md) | How does selecting a version differ from tracking a file? | `pick`, `ls-files`, `write-tree` |
 | 4. [Status and diff](status-diff.md) | Why can one file have two changes? | `cogit` (no arguments), `status`, `diff` |
 | 5. [Commits](commits.md) | Which version was saved? | `save`, `commit-tree` |
-| 6. [History and refs](history.md) | How does HEAD find a commit and its parents? | `log`, `rev-parse`, `update-ref` |
+| 6. [History and refs](history.md) | How does HEAD find a commit and its parents? | `log`, `show`, `rev-parse`, `update-ref` |
 | 7. [Branches](branches.md) | How is creating a branch different from switching to it? | `branch`, `switch` |
 | 8. [Merge](merge.md) | When does a merge need a second parent? | `merge` |
 | 9. [Restore](restore.md) | How do I get a missing file back? | `restore` |
@@ -36,8 +36,8 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 
 | State | What it holds | What changes it |
 | --- | --- | --- |
-| HEAD | A reference or a direct commit ID. The commit points to a tree. | `save`, `switch`, `merge`, low-level `update-ref` |
-| Index | Tracked names, file modes and blob IDs | `track`, `forget`, `save`, `rm`, `switch`, `merge` |
+| HEAD | A reference or a direct commit ID. The commit points to a tree. | `save`, `amend`, `unsave`, `switch`, `merge`, low-level `update-ref` |
+| Index | Tracked names, file modes and blob IDs | `track`, `forget`, `save`, `amend`, `unsave`, `rm`, `switch`, `merge` |
 | Worktree | The actual files you edit | Your editor, `rm`, `switch`, `restore`, `merge` |
 
 Ordinarily `track` registers a path and `save` reads its current bytes. The index exercise uses the compatibility commands `pick` and `unpick` to show how Git can also select a specific version. `restore` copies a saved or explicitly picked version back to disk.
