@@ -163,10 +163,27 @@ pub fn encode(entries: &Snapshot) -> io::Result<Vec<u8>> {
 }
 
 pub fn read(repo: &Repository) -> io::Result<Snapshot> {
+    Ok(read_optional(repo)?.unwrap_or_default())
+}
+
+/// An absent index is normal before tracking anything. With saved paths it
+/// is not evidence of an intentional `forget` of every path. Never let a
+/// one-path update turn that absence into a valid but incomplete index.
+pub(crate) fn read_for_update(repo: &Repository) -> io::Result<Snapshot> {
+    if let Some(entries) = read_optional(repo)? {
+        return Ok(entries);
+    }
+    if !crate::snapshot::from_tip(repo, repo.resolve_ref("HEAD")?.id)?.is_empty() {
+        return Err(invalid("missing index; restore .cogit/index from a verified backup before changing tracked state"));
+    }
+    Ok(Snapshot::new())
+}
+
+fn read_optional(repo: &Repository) -> io::Result<Option<Snapshot>> {
     let path = repo.git_dir().join("index");
     match fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Snapshot::new()),
-        Ok(meta) if meta.is_file() => decode(&fs::read(path)?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.is_file() => decode(&fs::read(path)?).map(Some),
         Ok(_) => Err(invalid("index must be a regular file")),
         Err(e) => Err(e),
     }

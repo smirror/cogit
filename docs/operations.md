@@ -42,7 +42,10 @@ untracked files. If you used `forget` but left the file in place, move it aside
 first: restoring the saved path over that file would be unsafe.
 
 Return to the original branch, tip and index before `unshelve`. If a path is
-occupied or modified, the shelf stays available. Back up the new work and move
+occupied or modified, the shelf stays available. This includes changes to the
+index alone: if a new registration was missing on disk when shelved, that path
+must still be absent before unshelving. cogit will not silently start tracking
+a file created there later. Back up the new work and move
 conflicting files aside or restore their expected state, then retry. A successful
 restore consumes the shelf. Both commands are undoable: undoing `unshelve` puts
 the work back on the shelf; undoing `shelve` returns it to your worktree.

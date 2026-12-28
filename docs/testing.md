@@ -28,6 +28,7 @@ For another integration suite, use the filename under `tests/` without `.rs` aft
 | Moves, historical restores and integrity checks | [File operations](../tests/file_ops.rs), [check](../tests/check.rs) |
 | Graphs, tags, branch changes and comparing a revision | [Names](../tests/names.rs) |
 | Local history, interruptions and shelf conflicts | [Operations](../tests/operations.rs), [cursor](../src/workspace/operations.rs), [shelf](../tests/shelf.rs) |
+| Missing index, native Git tags and index-only shelf conflicts | [Operation safety](../tests/operation_safety.rs) |
 | Blob IDs, binary files, corrupt or truncated objects | [Object store](../tests/object_store.rs) |
 | Tree and commit encoding, parent order and timestamps | [Trees](../tests/tree.rs), [commits](../tests/commit.rs) |
 | Tracking, selective saves, forgetting files and Git intent-to-add | [Tracking](../tests/tracking.rs) |

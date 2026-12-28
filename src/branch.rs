@@ -133,13 +133,18 @@ pub fn tag(repo: &Repository, name: &str, revision: Option<&str>, delete: bool) 
     before.extend(tag.values());
     let mut after = before.clone();
     let value = if delete {
-        if tag.id.is_none()
-            || tag.target() == head.target()
+        let id = tag.id.ok_or_else(|| invalid("expected an existing tag"))?;
+        if tag.target() == head.target()
             || !loose_refs(repo, "refs/tags")?
                 .iter()
                 .any(|n| n == tag.target())
         {
             return Err(invalid("expected an existing tag not used by HEAD"));
+        }
+        // Replay publishes commit IDs only. Do not remove a native Git tag
+        // that we could not put back, even when its ref is well formed.
+        if !matches!(repo.objects().read(&id)?, Object::Commit(_)) {
+            return Err(invalid("only lightweight tags pointing to commits can be deleted; inspect this tag with Git"));
         }
         None
     } else {

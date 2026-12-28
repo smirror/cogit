@@ -59,7 +59,7 @@ impl<'a> Workspace<'a> {
             _guard: guard,
             lock,
             head: repo.resolve_ref("HEAD")?,
-            index: index::read(repo)?,
+            index: index::read_for_update(repo)?,
         })
     }
 
@@ -179,7 +179,7 @@ impl<'a> Workspace<'a> {
             to,
         };
         plan.preflight(repo)?;
-        if index::read(repo)? != plan.old {
+        if index::read_for_update(repo)? != plan.old {
             return Err(invalid("index changed; retry"));
         }
         if matches!(movement, Movement::Rewrite(_)) {
@@ -356,6 +356,7 @@ impl Journal {
     }
 
     fn preflight(&self, repo: &Repository) -> io::Result<()> {
+        self.check_shelf_paths(repo)?;
         for snapshot in [&self.from, &self.to, &self.new] {
             index::validate(snapshot)?;
             for path in snapshot.keys() {

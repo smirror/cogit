@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Refuse a partial index rebuild when a saved tree has files but `.cogit/index` is missing. Recover the complete index from a verified backup first.
+- Refuse to delete native Git tags that cannot be restored by undo, including tags pointing to blobs or trees.
+- Check shelf paths that change only in the index. A new untracked file in place of a missing registration now blocks unshelve and replay without consuming the shelf.
+
 ## 0.2.0 — 2026-12-28
 
 ### Everyday work

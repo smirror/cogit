@@ -230,6 +230,7 @@ impl Journal {
         self.persist(repo)?;
         let result = (|| -> io::Result<()> {
             self.write_files(repo)?;
+            self.check_shelf_paths(repo)?;
             if verify {
                 verify_files(repo, &self.new)?;
             }
@@ -243,10 +244,45 @@ impl Journal {
         result.map_err(|e| io::Error::other(format!("{e}; {RECOVER}")))
     }
 
+    /// Shelf paths with only an index change have no file preimage in the
+    /// journal. In either direction their expected worktree state is HEAD:
+    /// e.g. a missing new registration must still be absent on unshelve.
+    pub(super) fn check_shelf_paths(&self, repo: &Repository) -> io::Result<()> {
+        if !matches!(
+            self.op.as_ref().map(|op| op.action.as_str()),
+            Some("shelve" | "unshelve")
+        ) {
+            return Ok(());
+        }
+        let paths = self
+            .old
+            .keys()
+            .chain(self.new.keys())
+            .filter(|p| {
+                self.old.get(*p) != self.new.get(*p)
+                    && !self.from.contains_key(*p)
+                    && !self.to.contains_key(*p)
+            })
+            .collect::<BTreeSet<_>>();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let head = snapshot::from_tip(repo, repo.resolve_ref("HEAD")?.id)?;
+        for path in paths {
+            if current(repo, path)?.as_ref() != head.get(path) {
+                return Err(invalid(format!(
+                    "shelf path {:?} changed; move it aside or restore its expected state before retrying",
+                    std::ffi::OsStr::from_bytes(path)
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn apply_refs(&self, repo: &Repository, lock: IndexLock<'_>) -> io::Result<()> {
         let op = self.operation()?;
         let mut refs = Transaction::lock(repo, &op.before, &op.after)?;
-        if index::read(repo)? != self.old {
+        if index::read_for_update(repo)? != self.old {
             return Err(invalid(
                 "index changed; review cogit status before retrying",
             ));
