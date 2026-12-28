@@ -14,6 +14,7 @@ pub fn commit(message: String) -> io::Result<Vec<u8>> {
         ));
     }
     let repo = Repository::discover(".")?;
+    let _guard = cogit::workspace::guard(&repo, false)?;
     let _lock = IndexLock::acquire(&repo)?;
     let before = repo.resolve_ref("HEAD")?;
     let entries = index::read(&repo)?;

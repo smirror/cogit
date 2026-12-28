@@ -5,6 +5,7 @@ use std::io;
 use std::path::PathBuf;
 
 pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
+    let _guard = crate::workspace::guard(repo, false)?;
     let lock = IndexLock::acquire(repo)?;
     let old = index::read(repo)?;
     let mut next = old.clone();
@@ -51,11 +52,11 @@ pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
 }
 
 pub fn rm(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
-    let lock = IndexLock::acquire(repo)?;
-    let old = index::read(repo)?;
+    use crate::workspace::{Movement, Workspace};
+    let ws = Workspace::begin(repo)?;
     let head = snapshot::head(repo)?;
-    let mut next = old.clone();
-    let mut remove = Vec::new();
+    let mut next = ws.index.clone();
+    let mut remove = index::Snapshot::new();
     for input in inputs {
         let path = work::relative(repo, input)?;
         let tracked = next
@@ -68,21 +69,8 @@ pub fn rm(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
             if actual != tracked {
                 return Err(invalid("unstaged changes; save the file before rm"));
             }
-            remove.push((path, tracked));
+            remove.insert(path, tracked);
         }
     }
-    let mut done = 0;
-    let result = (|| {
-        for (path, file) in &remove {
-            work::remove(repo, path, *file)?;
-            done += 1;
-        }
-        lock.publish(&old, &next)
-    })();
-    if result.is_err() {
-        for (path, file) in remove[..done].iter().rev() {
-            work::create(repo, path, *file)?;
-        }
-    }
-    result
+    ws.apply(next, remove, index::Snapshot::new(), Movement::Stay)
 }

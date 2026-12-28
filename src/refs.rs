@@ -212,6 +212,50 @@ impl Repository {
     }
 }
 
+/// Hold both the current symbolic chain and the branch being read while a
+/// checkout or merge prepares its files. The last operation publishes HEAD.
+pub(crate) struct LockedHead<'a> {
+    locks: Vec<RefLock<'a>>,
+    leaf: usize,
+}
+
+impl<'a> LockedHead<'a> {
+    pub fn acquire(
+        repo: &Repository,
+        head: &'a ResolvedRef,
+        source: Option<&'a ResolvedRef>,
+    ) -> io::Result<Self> {
+        let mut locks = Vec::new();
+        for name in &head.chain {
+            locks.push(RefLock::acquire(repo, name)?);
+        }
+        let leaf = locks.len() - 1;
+        if let Some(source) = source {
+            for name in &source.chain {
+                if !head.chain.contains(name) {
+                    locks.push(RefLock::acquire(repo, name)?);
+                }
+            }
+            if repo.resolve_ref(&source.chain[0])? != *source {
+                return Err(changed());
+            }
+        }
+        if repo.resolve_ref("HEAD")? != *head {
+            return Err(changed());
+        }
+        Ok(Self { locks, leaf })
+    }
+
+    pub fn switch(&mut self, target: &str) -> io::Result<()> {
+        validate(target)?;
+        self.locks[0].publish(format!("ref: {target}"))
+    }
+
+    pub fn advance(&mut self, id: ObjectId) -> io::Result<()> {
+        self.locks[self.leaf].publish(id)
+    }
+}
+
 fn changed() -> io::Error {
     io::Error::new(
         ErrorKind::AlreadyExists,
@@ -252,8 +296,8 @@ impl<'a> RefLock<'a> {
         })
     }
 
-    fn publish(&mut self, id: ObjectId) -> io::Result<()> {
-        writeln!(self.file, "{id}")?;
+    fn publish(&mut self, value: impl std::fmt::Display) -> io::Result<()> {
+        writeln!(self.file, "{value}")?;
         self.file.sync_all()?;
         renameat(&self.dir, self.lock.as_str(), &self.dir, self.leaf)?;
         self.published = true;

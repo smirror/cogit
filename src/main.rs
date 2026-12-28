@@ -24,6 +24,8 @@ enum Command {
         #[arg(required_unless_present = "all")]
         paths: Vec<PathBuf>,
     },
+    /// Recover files and index after an interrupted worktree operation.
+    Recover,
     /// Remove unchanged tracked files and stage their deletion.
     Rm {
         #[arg(required = true)]
@@ -144,6 +146,10 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::stage::add(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
+        Command::Recover => {
+            let result = cogit::workspace::recover(&Repository::discover(".")?)?;
+            Ok(format!("{result}\n").into_bytes())
+        }
         Command::Rm { paths } => {
             cogit::stage::rm(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
@@ -170,7 +176,9 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         }
         Command::UpdateRef { name, new, old } => {
             let expected = (old.as_bytes() != &[0; 20]).then_some(old);
-            Repository::discover(".")?.update_ref(&name, new, expected)?;
+            let repo = Repository::discover(".")?;
+            let _guard = cogit::workspace::guard(&repo, false)?;
+            repo.update_ref(&name, new, expected)?;
             Ok(Vec::new())
         }
         Command::HashObject { write, file } => {

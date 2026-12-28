@@ -127,22 +127,18 @@ pub fn remove(repo: &Repository, path: &[u8], expected: Tracked) -> io::Result<(
 pub fn create(repo: &Repository, path: &[u8], entry: Tracked) -> io::Result<()> {
     let blob = repo.objects().read_blob(&entry.id)?;
     let (dir, name) = parent(repo, path, true)?;
-    let flags = OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::WRONLY | OFlags::CLOEXEC;
+    // A complete temporary inode, published without replacing a late arrival.
     let mode = if entry.mode == Mode::Executable {
         0o755
     } else {
         0o644
     };
-    let mut file = File::from(at::openat(
-        &dir,
-        name,
-        flags,
-        at::Mode::from_raw_mode(mode),
-    )?);
-    if let Err(e) = file.write_all(blob.content()).and_then(|_| file.sync_all()) {
-        at::unlinkat(dir, name, AtFlags::empty())?;
-        return Err(e);
-    }
+    let mut file = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(mode))
+        .tempfile_in(repo.git_dir())?;
+    file.write_all(blob.content())?;
+    file.as_file().sync_all()?;
+    at::linkat(at::CWD, file.path(), dir, name, AtFlags::empty())?;
     Ok(())
 }
 
