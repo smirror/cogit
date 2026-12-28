@@ -88,6 +88,39 @@ impl ObjectStore {
     }
 
     pub fn read(&self, object_id: &ObjectId) -> io::Result<Object> {
+        match self.read_loose(object_id) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let pack = self.root.join("pack");
+                match require_directory(&pack) {
+                    Ok(()) => {
+                        for entry in fs::read_dir(pack)? {
+                            if entry?
+                                .path()
+                                .extension()
+                                .is_some_and(|s| s == "pack" || s == "idx")
+                            {
+                                return Err(io::Error::new(
+                                    ErrorKind::Unsupported,
+                                    format!(
+                                        "no loose object {object_id}; pack files are unsupported"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+                Err(io::Error::new(
+                    ErrorKind::NotFound,
+                    format!("missing loose object {object_id}; check the full ID"),
+                ))
+            }
+            result => result,
+        }
+    }
+
+    fn read_loose(&self, object_id: &ObjectId) -> io::Result<Object> {
         let path = self.path_for(object_id);
         require_directory(&self.root)?;
         require_directory(

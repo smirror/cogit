@@ -4,10 +4,10 @@ use cogit::object::{Object, ObjectId};
 use cogit::repository::Repository;
 use std::io::{self, Read};
 
-pub fn ls_tree(id: &ObjectId, nul: bool) -> io::Result<Vec<u8>> {
-    let store = ObjectStore::new(Repository::discover(".")?.git_dir().join("objects"));
-    let object = match store.read(id)? {
-        Object::Commit(commit) => store.read(&commit.tree())?,
+pub fn ls_tree(revision: &str, nul: bool) -> io::Result<Vec<u8>> {
+    let repo = Repository::discover(".")?;
+    let object = match repo.revision(revision)?.1 {
+        Object::Commit(commit) => repo.objects().read(&commit.tree())?,
         other => other,
     };
     match object {

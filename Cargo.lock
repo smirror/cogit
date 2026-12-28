@@ -142,6 +142,7 @@ dependencies = [
  "clap",
  "flate2",
  "hex",
+ "rustix",
  "sha1",
  "tempfile",
 ]

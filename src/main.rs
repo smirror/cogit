@@ -2,6 +2,7 @@ mod cmd;
 
 use clap::{Args, Parser};
 use cogit::object::id::ObjectId;
+use cogit::repository::Repository;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,6 +28,17 @@ enum Command {
     /// Inspect a stored Git object.
     #[command(visible_alias = "cat")]
     CatFile(CatFileArgs),
+    /// Resolve HEAD, a local branch, full ref or full object ID.
+    #[command(visible_alias = "rev")]
+    RevParse { revision: String },
+    /// Move a loose ref only if its current ID matches OLD. Does not touch files.
+    UpdateRef {
+        /// HEAD or a full refs/... name.
+        name: String,
+        new: ObjectId,
+        /// Expected current ID; use forty zeros to require an absent ref.
+        old: ObjectId,
+    },
     /// Store a commit without moving HEAD. Set GIT_AUTHOR_* and GIT_COMMITTER_* first.
     CommitTree {
         tree: ObjectId,
@@ -43,7 +55,7 @@ enum Command {
         /// Use NUL-separated raw names instead of quoted lines.
         #[arg(short = 'z')]
         nul: bool,
-        tree: ObjectId,
+        tree: String,
     },
     /// Store a tree from ls-tree records on stdin; print its ID.
     #[command(name = "mktree")]
@@ -58,8 +70,8 @@ enum Command {
 struct CatFileArgs {
     #[command(flatten)]
     mode: CatFileModeArgs,
-    /// Full 40-character SHA-1 object ID.
-    object_id: ObjectId,
+    /// Full SHA-1 object ID, HEAD, local branch or full ref.
+    revision: String,
 }
 
 #[derive(Args)]
@@ -79,6 +91,15 @@ struct CatFileModeArgs {
 fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
+        Command::RevParse { revision } => {
+            let (id, _) = Repository::discover(".")?.revision(&revision)?;
+            Ok(format!("{id}\n").into_bytes())
+        }
+        Command::UpdateRef { name, new, old } => {
+            let expected = (old.as_bytes() != &[0; 20]).then_some(old);
+            Repository::discover(".")?.update_ref(&name, new, expected)?;
+            Ok(Vec::new())
+        }
         Command::HashObject { write, file } => {
             Ok(format!("{}\n", cmd::hash_object::hash_object(&file, write)?).into_bytes())
         }
@@ -100,7 +121,7 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             } else {
                 cmd::cat_file::CatFileMode::Pretty
             };
-            cmd::cat_file::cat_file(&args.object_id, mode)
+            cmd::cat_file::cat_file(&args.revision, mode)
         }
     }
 }
