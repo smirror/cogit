@@ -30,7 +30,7 @@ If the file exists and differs from the index, `restore` refuses to overwrite it
 2. Run `cogit hash note` to identify the current bytes. This is the ID of the version you would **discard**, not the version you want to restore.
 3. Only if you intend to replace those bytes, supply that reviewed ID in `cogit restore --expect <current-blob-id> note`. If the ID no longer matches, stop and review the new edit.
 
-A blob ID covers contents, not the executable bit. CoGit also restores the indexed file mode. It stores the approved preimage as a blob for interrupted-operation recovery, so do not use this workflow for sensitive data.
+A blob ID covers contents, not the executable bit. cogit also restores the indexed file mode. It stores the approved preimage as a blob for interrupted-operation recovery, so do not use this workflow for sensitive data.
 
 If you picked a deletion with `rm` or `pick`, the path is no longer in the index. For a previously saved file, `cogit unpick note` restores its index entry from HEAD. The file is still missing on disk until you run `cogit restore note`.
 

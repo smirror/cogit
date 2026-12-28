@@ -6,7 +6,7 @@ Start in the [empty practice directory](README.md#set-up-a-practice-directory). 
 
 ```sh
 cogit init
-cogit config user.name 'CoGit Demo'
+cogit config user.name 'cogit Demo'
 cogit config user.email demo@example.com
 cat .cogit/HEAD
 git --git-dir=.cogit symbolic-ref HEAD
@@ -29,9 +29,9 @@ The [index](staging.md) is written when you [track a file](tracking.md). Running
 
 ## Discovery and format checks
 
-Most commands search upward from the current directory for the nearest `.cogit`. An incomplete inner repository is an error: CoGit will not silently operate on an outer one. Run `cogit init` only where you want a new repository root.
+Most commands search upward from the current directory for the nearest `.cogit`. An incomplete inner repository is an error: cogit will not silently operate on an outer one. Run `cogit init` only where you want a new repository root.
 
-CoGit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. SHA-256, extensions, external includes, and continued configuration lines are rejected rather than guessed. Use a single local filesystem that supports hard links and rename.
+cogit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. SHA-256, extensions, external includes, and continued configuration lines are rejected rather than guessed. Use a single local filesystem that supports hard links and rename.
 
 To inspect this repository with Git, use `git --git-dir=.cogit --work-tree=. <command>` from the practice root. Plain `git` may find a different `.git` in a parent directory.
 

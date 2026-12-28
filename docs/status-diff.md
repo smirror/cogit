@@ -38,6 +38,6 @@ A space means no change on that side. `A` means added, `M` modified, and `D` del
 
 No output means there are no reported changes. Ignored untracked files are not listed. If a tracked file is missing by mistake, use [restore](restore.md) **before** staging the deletion.
 
-CoGit prints unified diffs for UTF-8 text. Content with a NUL or invalid UTF-8 gets a binary change notice instead. A mode change can appear without changed lines. Renames appear as deletion and addition. The output is for review, not a full Git patch format.
+cogit prints unified diffs for UTF-8 text. Content with a NUL or invalid UTF-8 gets a binary change notice instead. A mode change can appear without changed lines. Renames appear as deletion and addition. The output is for review, not a full Git patch format.
 
 [Comparison code](../src/cmd/daily.rs) · [Git comparison tests](../tests/daily.rs)

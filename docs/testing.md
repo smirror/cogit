@@ -1,13 +1,13 @@
-# Testing CoGit
+# Testing cogit
 
 [Feature guides](README.md) · [Full CI checks](../README.md#development-and-verification) · [Supported Git formats](../README.md#compatibility)
 
-Run tests from the CoGit source root with Rust and Git installed. To check an interrupted operation in **your own repository**, follow the [recovery guide](recovery.md#verify-the-result) instead. The tests use temporary repositories, not your files.
+Run tests from the cogit source root with Rust and Git installed. To check an interrupted operation in **your own repository**, follow the [recovery guide](recovery.md#verify-the-result) instead. The tests use temporary repositories, not your files.
 
 ## Run a focused check
 
 ```sh
-# Check that Git and CoGit can take turns writing the same repository.
+# Check that Git and cogit can take turns writing the same repository.
 cargo test --locked --test interop
 
 # Check one behavior: editing a file after tracking it saves the latest bytes.
@@ -32,7 +32,7 @@ For another integration suite, use the filename under `tests/` without `.rs` aft
 | History traversal and concurrent ref updates | [History](../tests/history.rs), [refs](../tests/refs.rs) |
 | Switching, restoring files and refusing unsafe merges | [Branches](../tests/branches.rs), [merges](../tests/merge.rs) |
 | Interrupted writes and recovery before or after HEAD moves | [Workspace unit tests](../src/workspace.rs) |
-| Alternating Git and CoGit writes, missing objects and `git fsck` | [Interoperability](../tests/interop.rs) |
+| Alternating Git and cogit writes, missing objects and `git fsck` | [Interoperability](../tests/interop.rs) |
 
 ## How the Git comparisons work
 

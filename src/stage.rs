@@ -17,7 +17,7 @@ fn selection(repo: &Repository, inputs: &[PathBuf]) -> io::Result<Vec<Vec<u8>>> 
     Ok(selected)
 }
 
-/// Real staged content from older CoGit or native Git must not be replaced by
+/// Real staged content from older cogit or native Git must not be replaced by
 /// a newer worktree version. Intent entries only register names, not content.
 pub fn has_picks(head: &Snapshot, index: &Snapshot) -> bool {
     index

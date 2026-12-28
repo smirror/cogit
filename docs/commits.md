@@ -26,8 +26,8 @@ Optional `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` accept RFC 3339 or `@seconds
 
 ## Create a commit without moving a branch
 
-`cogit commit-tree <tree-id> [-p <parent-id>]... [-m <message>]...` writes a commit and prints its ID. Parent order matters. Repeated `-m` options supply paragraphs; without `-m`, CoGit reads standard input, preserving the final newline if present. Multiple parents alone do not combine files. Use [merge](merge.md) to integrate changes.
+`cogit commit-tree <tree-id> [-p <parent-id>]... [-m <message>]...` writes a commit and prints its ID. Parent order matters. Repeated `-m` options supply paragraphs; without `-m`, cogit reads standard input, preserving the final newline if present. Multiple parents alone do not combine files. Use [merge](merge.md) to integrate changes.
 
-The first blank line separates headers from the message. For new commits, names, emails, and messages must be UTF-8 without Unicode noncharacters. CoGit trims boundary punctuation and whitespace from identities and rejects newlines, angle brackets, or empty results. Reading a stored commit does not normalize it: `cat-file -p` preserves even a non-UTF-8 message. Unsupported headers and NUL bytes in messages are rejected.
+The first blank line separates headers from the message. For new commits, names, emails, and messages must be UTF-8 without Unicode noncharacters. cogit trims boundary punctuation and whitespace from identities and rejects newlines, angle brackets, or empty results. Reading a stored commit does not normalize it: `cat-file -p` preserves even a non-UTF-8 message. Unsupported headers and NUL bytes in messages are rejected.
 
 [Commit encoding](../src/object/commit.rs) · [Commit creation](../src/cmd/commit_tree.rs) · [Object ID comparisons](../tests/commit.rs)

@@ -8,7 +8,7 @@ pub fn init() -> io::Result<String> {
         InitStatus::Reinitialized => "Reinitialized",
     };
     Ok(format!(
-        "{action} CoGit repository in {}",
+        "{action} cogit repository in {}",
         repo.git_dir().display()
     ))
 }

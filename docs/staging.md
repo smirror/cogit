@@ -34,14 +34,14 @@ Paths are literal and relative to the current directory. Absolute paths, `..`, m
 
 ## Ignore rules
 
-CoGit reads the root `.gitignore` and `.cogit/info/exclude`. It skips blank lines and comments. It supports simple names, directory names ending in `/`, literal paths relative to the root, and leading-star suffix patterns such as `*.tmp`. These rules apply only to untracked files.
+cogit reads the root `.gitignore` and `.cogit/info/exclude`. It skips blank lines and comments. It supports simple names, directory names ending in `/`, literal paths relative to the root, and leading-star suffix patterns such as `*.tmp`. These rules apply only to untracked files.
 
 Nested ignore files, negation, escaping, general glob patterns, and global Git excludes are not supported. **Do not rely on ignore rules to protect secrets.** Inspect `status` before staging and `diff --cached` before committing. Staging already writes file contents to the object store.
 
 ## On disk
 
-The v2 index has a `DIRC` signature, version and entry count, sorted entries, extensions, and a SHA-1 checksum. Integers are big-endian. Each entry includes a NUL-terminated path and padding to an eight-byte boundary. CoGit writes zeroes for cached stat fields and reads file contents when comparing. Compare `ls-files --stage` rather than expecting identical index bytes after Git refreshes its cache.
+The v2 index has a `DIRC` signature, version and entry count, sorted entries, extensions, and a SHA-1 checksum. Integers are big-endian. Each entry includes a NUL-terminated path and padding to an eight-byte boundary. cogit writes zeroes for cached stat fields and reads file contents when comparing. Compare `ls-files --stage` rather than expecting identical index bytes after Git refreshes its cache.
 
-Only stage 0 is supported. Newly tracked paths use the v3 intent-to-add flag and an empty blob ID until saved. `write-tree` skips these paths. CoGit rejects other special flags, required extensions, duplicates, unsorted entries, and paths that would be both a file and a parent directory. It skips optional extensions with uppercase signatures and drops them on rewrite. Updates use an exclusive `index.lock`, validate the old state, sync the new file, and rename it into place.
+Only stage 0 is supported. Newly tracked paths use the v3 intent-to-add flag and an empty blob ID until saved. `write-tree` skips these paths. cogit rejects other special flags, required extensions, duplicates, unsorted entries, and paths that would be both a file and a parent directory. It skips optional extensions with uppercase signatures and drops them on rewrite. Updates use an exclusive `index.lock`, validate the old state, sync the new file, and rename it into place.
 
 [Index codec](../src/index.rs) · [Tree construction](../src/snapshot.rs) · [Staging tests](../tests/stage.rs) · [Index tests](../tests/index.rs)

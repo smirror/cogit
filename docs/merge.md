@@ -6,7 +6,7 @@
 
 ## Fast-forward
 
-In the practice repository, `main` is an ancestor of `topic`. All CoGit needs to do is bring `main`, the index, and tracked files up to the existing `topic` commit.
+In the practice repository, `main` is an ancestor of `topic`. All cogit needs to do is bring `main`, the index, and tracked files up to the existing `topic` commit.
 
 ```sh
 cogit merge topic
@@ -44,7 +44,7 @@ The new commit has two `parent` lines: the old `main` tip first, then the `topic
 | Only the other branch changed it | Apply the incoming addition, edit, or deletion. |
 | Both sides changed it | Refuse the merge, even if the results match. |
 
-## When CoGit refuses a merge
+## When cogit refuses a merge
 
 A same-path edit, add/add, delete/modify, or file/directory conflict stops the merge before it changes HEAD, the index, or tracked files. Unrelated histories and multiple best common ancestors are also rejected. There is no line merging, rename detection, conflict-marker output, unmerged index stage, or `merge --continue`.
 

@@ -12,7 +12,7 @@ cogit cat-file -p HEAD
 test "$(git --git-dir=.cogit rev-parse HEAD^)" = "$first"
 ```
 
-The log shows `record B` followed by `record A`. The `parent` line in the second commit points to the first. The last command uses **Git**, not CoGit, because `HEAD^` is a Git revision expression.
+The log shows `record B` followed by `record A`. The `parent` line in the second commit points to the first. The last command uses **Git**, not cogit, because `HEAD^` is a Git revision expression.
 
 ## Resolve a name
 
@@ -24,6 +24,6 @@ The log shows `record B` followed by `record A`. The `parent` line in the second
 
 `cogit update-ref <HEAD-or-full-ref> <new-id> <expected-old-id>` moves the ref only if the old value still matches. Use forty zeroes as the expected value **only** to require a new ref. With symbolic HEAD this updates the branch; with detached HEAD it updates HEAD itself. It does not synchronize the index or worktree. For a normal branch change, use [switch](branches.md) instead.
 
-CoGit rejects paths outside the ref namespace, cycles, and symlinks. It locks and rechecks the reference chain and its old value before renaming the prepared lock file into place. On a mismatch, inspect `rev-parse` and `log` rather than assuming the earlier value is still safe. Packed refs and objects are not supported.
+cogit rejects paths outside the ref namespace, cycles, and symlinks. It locks and rechecks the reference chain and its old value before renaming the prepared lock file into place. On a mismatch, inspect `rev-parse` and `log` rather than assuming the earlier value is still safe. Packed refs and objects are not supported.
 
 [Low-level example](../README.md#build-a-commit-by-hand) · [Ref implementation](../src/refs.rs) · [Concurrency tests](../tests/refs.rs) · [History tests](../tests/history.rs)

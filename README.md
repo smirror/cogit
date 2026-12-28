@@ -1,14 +1,14 @@
-# CoGit
+# cogit
 
-CoGit is a small version control system written in Rust for learning how Git works. Stage a file, change it again, and see exactly which bytes end up in a commit. Then build the same kinds of objects by hand and compare them with Git.
+cogit is a small version control system written in Rust for learning how Git works. Stage a file, change it again, and see exactly which bytes end up in a commit. Then build the same kinds of objects by hand and compare them with Git.
 
-CoGit stores its metadata in **`.cogit`**, not `.git`. It still writes real files when you switch branches, restore a file, or merge. Use a disposable directory, not a working copy you depend on.
+cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real files when you switch branches, restore a file, or merge. Use a disposable directory, not a working copy you depend on.
 
 [Feature guides](docs/README.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap](https://github.com/smirror/cogit/issues/30)
 
 ## Project status
 
-CoGit is in maintenance mode. The [educational roadmap](https://github.com/smirror/cogit/issues/30) is complete. Maintenance focuses on data safety, Git compatibility within the [documented scope](#compatibility), dependency updates, and corrections to the guides and examples.
+cogit is in maintenance mode. The [educational roadmap](https://github.com/smirror/cogit/issues/30) is complete. Maintenance focuses on data safety, Git compatibility within the [documented scope](#compatibility), dependency updates, and corrections to the guides and examples.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
@@ -29,7 +29,7 @@ Try a first commit in an empty practice directory. Set your identity once per re
 ```bash
 cd "$(mktemp -d)"
 cogit init
-cogit config user.name "CoGit Demo"
+cogit config user.name "cogit Demo"
 cogit config user.email demo@example.com
 echo "Hello" > hello.txt
 cogit track hello.txt
@@ -54,7 +54,7 @@ cogit log --oneline
 
 **Track once, then just save.** `track` registers a name, not a version. Edit `hello.txt` again, then run `cogit save "Update greeting"`. The current contents are saved. New files stay out until you track them. `track .` registers all currently present, non-ignored files under this directory, not files you create later. See [tracking and selective saves](docs/tracking.md).
 
-Upgrading? If the overview says **Picked for save**, a previous `pick`, `add` or Git operation has already selected content. CoGit preserves that version for the next save instead of replacing it with later edits. See [compatibility](docs/tracking.md#existing-picks).
+Upgrading? If the overview says **Picked for save**, a previous `pick`, `add` or Git operation has already selected content. cogit preserves that version for the next save instead of replacing it with later edits. See [compatibility](docs/tracking.md#existing-picks).
 
 ## Compare with Git
 
@@ -73,7 +73,7 @@ cargo build --locked
   trap 'rm -rf -- "$sandbox"' EXIT
   cd "$sandbox"
   "$cogit" init
-  "$cogit" config user.name 'CoGit Demo'
+  "$cogit" config user.name 'cogit Demo'
   "$cogit" config user.email demo@example.com
   printf 'A\n' > note
   "$cogit" pick note
@@ -112,7 +112,7 @@ Read `status` from left to right: the first column compares the last commit with
 
 ### Build a commit by hand
 
-This example separates writing file contents (**blob**), naming them in a directory (**tree**), recording a snapshot (**commit**), and moving a branch (**ref**). Fixed names, dates, and time zones let you check that CoGit and Git produce the same commit ID.
+This example separates writing file contents (**blob**), naming them in a directory (**tree**), recording a snapshot (**commit**), and moving a branch (**ref**). Fixed names, dates, and time zones let you check that cogit and Git produce the same commit ID.
 
 ```sh
 cargo build --locked
@@ -134,7 +134,7 @@ cargo build --locked
 
   tree=$(printf '100644 blob %s\thello.txt\n' "$oid" | "$cogit" mktree)
   "$cogit" ls-tree "$tree"  # 100644 blob <oid>  hello.txt
-  "$cogit" config user.name 'CoGit Demo'
+  "$cogit" config user.name 'cogit Demo'
   "$cogit" config user.email demo@example.com
   export GIT_AUTHOR_DATE='@1700000000 +0530' GIT_COMMITTER_DATE='@1700000060 -0330'
   first=$("$cogit" commit-tree "$tree" -m 'first')
@@ -171,7 +171,7 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 
 ## Compatibility
 
-CoGit implements a subset of Git's storage formats and workflows, not a drop-in replacement for Git.
+cogit implements a subset of Git's storage formats and workflows, not a drop-in replacement for Git.
 
 | Area | Supported | Outside the supported scope |
 | --- | --- | --- |

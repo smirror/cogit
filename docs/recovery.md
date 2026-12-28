@@ -2,11 +2,11 @@
 
 [Feature guides](README.md) · [Restore a single file](restore.md) · [Verify the result](#verify-the-result)
 
-Use this procedure when CoGit reports **`unfinished worktree update`** after `save`, `switch`, `merge`, `rm`, or `restore`. A rejected merge conflict or a missing file alone does not call for `recover`.
+Use this procedure when cogit reports **`unfinished worktree update`** after `save`, `switch`, `merge`, `rm`, or `restore`. A rejected merge conflict or a missing file alone does not call for `recover`.
 
 ## Before you write anything
 
-1. Stop Git, CoGit, editors, and other writers. Back up the entire working directory **including `.cogit`** to a separate location. Keep any files created after the interruption.
+1. Stop Git, cogit, editors, and other writers. Back up the entire working directory **including `.cogit`** to a separate location. Keep any files created after the interruption.
 2. Do not delete `.cogit/worktree-recovery`. It records the intended and previous ref values, index snapshots, and blob IDs for affected paths. `status` can help you inspect the current state, but it may show a partial update.
 3. A killed process can leave `.cogit/index.lock`, `.cogit/HEAD.lock`, or a lock under `.cogit/refs/heads/`. Move a lock to the backup location only if you have confirmed that no writer is active and that this operation left it behind. If ownership is unclear, stop and investigate.
 
@@ -21,7 +21,7 @@ Run `cogit recover` from the affected repository. It checks the journal, HEAD, i
 | An interrupted `rm` or `restore` left HEAD unchanged | Roll back the unfinished operation. |
 | Unexpected ref or index state, corrupt journal, or missing required object | Stop. Keep the backup and journal for manual investigation. |
 
-**Recovery never deletes a worktree file.** Before rollback, CoGit lists any existing affected files that differ from their pre-operation state and stops. Even a file that matches the planned output byte for byte might have been created by someone else after the interruption. Review each listed file, move it outside the worktree, and retry `cogit recover`. Keep the moved copies until you have reviewed the result.
+**Recovery never deletes a worktree file.** Before rollback, cogit lists any existing affected files that differ from their pre-operation state and stops. Even a file that matches the planned output byte for byte might have been created by someone else after the interruption. Review each listed file, move it outside the worktree, and retry `cogit recover`. Keep the moved copies until you have reviewed the result.
 
 Only missing files with a known preimage are recreated. An old journal may describe an overlong destination that did not exist before the operation. Recovery leaves that destination alone and restores the other paths. Empty directories can remain.
 
@@ -33,7 +33,7 @@ A `dangling blob` can be an unreferenced object from staging or a previous edit.
 
 ## Why recovery is necessary
 
-CoGit serializes its own writers, locks the index and relevant refs, checks paths before writing, and rechecks contents and mode before removing a file. It publishes complete files using hard links that cannot replace an existing destination. It updates HEAD only after the files and index are ready.
+cogit serializes its own writers, locks the index and relevant refs, checks paths before writing, and rechecks contents and mode before removing a file. It publishes complete files using hard links that cannot replace an existing destination. It updates HEAD only after the files and index are ready.
 
 These safeguards do not make a group of file changes atomic. They cannot prevent every race with an external editor or native Git, or guarantee recovery from power loss or disk failure.
 
