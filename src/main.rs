@@ -26,6 +26,8 @@ enum Command {
     },
     /// List local branches, or create one at HEAD without switching.
     Branch { name: Option<String> },
+    /// Fast-forward or merge independent path changes from a local branch.
+    Merge { name: String },
     /// Select a local branch. Requires a clean index and tracked files.
     Switch { name: String },
     /// Restore a named tracked file from the index; never removes untracked files.
@@ -167,6 +169,7 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
                 None => Ok(cogit::branch::list(&repo)?.into_bytes()),
             }
         }
+        Command::Merge { name } => cmd::merge::merge(&name),
         Command::Switch { name } => {
             cogit::branch::switch(&Repository::discover(".")?, &name)?;
             Ok(format!("Switched to {name}\n").into_bytes())
