@@ -27,6 +27,21 @@ enum Command {
     /// Inspect a stored Git object.
     #[command(visible_alias = "cat")]
     CatFile(CatFileArgs),
+    /// List a tree's direct children (mode, type, ID and name).
+    #[command(visible_alias = "ls")]
+    LsTree {
+        /// Use NUL-separated raw names instead of quoted lines.
+        #[arg(short = 'z')]
+        nul: bool,
+        tree: ObjectId,
+    },
+    /// Store a tree from ls-tree records on stdin; print its ID.
+    #[command(name = "mktree")]
+    MkTree {
+        /// Read NUL-separated records with raw names.
+        #[arg(short = 'z')]
+        nul: bool,
+    },
 }
 
 #[derive(Args)]
@@ -46,7 +61,7 @@ struct CatFileModeArgs {
     /// Show the uncompressed object size in bytes.
     #[arg(short = 's')]
     size: bool,
-    /// Write the blob contents without text conversion or a trailing newline.
+    /// Print raw blob contents or list a tree's entries.
     #[arg(short = 'p')]
     pretty: bool,
 }
@@ -57,6 +72,8 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         Command::HashObject { write, file } => {
             Ok(format!("{}\n", cmd::hash_object::hash_object(&file, write)?).into_bytes())
         }
+        Command::LsTree { tree, nul } => cmd::tree::ls_tree(&tree, nul),
+        Command::MkTree { nul } => Ok(format!("{}\n", cmd::tree::mk_tree(nul)?).into_bytes()),
         Command::CatFile(args) => {
             let mode = if args.mode.object_type {
                 cmd::cat_file::CatFileMode::Type
