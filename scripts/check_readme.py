@@ -1,4 +1,4 @@
-"""Run the two README walkthroughs verbatim with isolated Git configuration."""
+"""Check local documentation links and run walkthroughs with isolated Git configuration."""
 from pathlib import Path
 import os
 import re
@@ -7,7 +7,33 @@ import tempfile
 
 
 root = Path(__file__).resolve().parent.parent
-blocks = re.findall(r"^```sh\n(.*?)^```$", (root / "README.md").read_text(encoding="utf8"), re.M | re.S)
+
+
+def examples(path, language):
+    return re.findall(rf"^```{language}\n(.*?)^```$", path.read_text(encoding="utf8"), re.M | re.S)
+
+
+def check_links():
+    count = 0
+    for path in [root / "README.md", root / "CHANGELOG.md", *sorted((root / "docs").glob("*.md"))]:
+        for link in re.findall(r"\]\(([^)]+)\)", path.read_text(encoding="utf8")):
+            if link.startswith(("http://", "https://")):
+                continue
+            name, _, anchor = link.partition("#")
+            target = path.parent / name if name else path
+            if not target.is_file():
+                raise SystemExit(f"missing link in {path.name}: {link}")
+            if anchor:
+                titles = re.findall(r"^#+ (.+)$", target.read_text(encoding="utf8"), re.M)
+                ids = {re.sub(r"[^\w -]", "", t.lower()).replace(" ", "-") for t in titles}
+                if anchor not in ids:
+                    raise SystemExit(f"missing anchor in {path.name}: {link}")
+            count += 1
+    print(f"Local links and anchors: {count} PASS")
+
+
+check_links()
+blocks = examples(root / "README.md", "sh")
 # The final block lists CI commands, including this script; don't recurse.
 if len(blocks) != 3 or any("sandbox=$(mktemp -d)" not in block for block in blocks[:2]):
     raise SystemExit("README layout changed: check which examples should run")
@@ -42,5 +68,27 @@ with tempfile.TemporaryDirectory(prefix="cogit-readme-") as scratch:
         elif lines[-4:-2] != lines[-2:] or b"refs/heads/main\nblob\n6\nhello\n" not in result.stdout:
             raise SystemExit("plumbing example differs from Git")
         print(f"README example {number}: PASS (sandbox removed)")
+    # The two examples above build the debug CLI. Also allow a release binary
+    # to be checked without installing it in the user's PATH.
+    binary = Path(os.environ.get("COGIT_TEST_BINARY", root / "target/debug/cogit")).resolve(strict=True)
+    if binary.name != "cogit":
+        raise SystemExit("expected a cogit executable")
+    env["PATH"] = str(binary.parent) + os.pathsep + env["PATH"]
+    install, quick, operations = examples(root / "README.md", "bash")
+    if "cargo install --path . --root . --locked" not in install:
+        raise SystemExit("check the installation example")
+    subprocess.run(["bash", "-eu", "-c", quick + operations + '''
+        test "$(cat hello.txt)" = Hello
+        test "$(wc -l < greeting.txt)" -eq 2
+        test "$(git --git-dir=.cogit rev-list --count HEAD)" = 2
+    '''], cwd=home, env=env, check=True)
+    print("Quick start and local history: PASS")
+    steps = "repository objects staging status-diff commits history branches merge restore check"
+    script = "\n".join(block for step in steps.split()
+                       for block in examples(root / "docs" / f"{step}.md", "sh"))
+    practice = home / "practice"
+    practice.mkdir()
+    subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", script], cwd=practice, env=env, check=True)
+    print(f"Feature guide sequence: {len(steps.split())} PASS ({binary})")
 if home.exists():
     raise SystemExit("temporary HOME not cleaned")

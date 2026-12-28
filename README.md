@@ -4,11 +4,11 @@ cogit is a small version control system written in Rust for learning how Git wor
 
 cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real files when you switch branches, restore a file, or merge. Use a disposable directory, not a working copy you depend on.
 
-[Feature guides](docs/README.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap](https://github.com/smirror/cogit/issues/30)
+[Feature guides](docs/README.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap and maintenance](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 
 ## Project status
 
-cogit is in maintenance mode. The [educational roadmap](https://github.com/smirror/cogit/issues/30) is complete. Maintenance focuses on data safety, Git compatibility within the [documented scope](#compatibility), dependency updates, and corrections to the guides and examples.
+Version **0.2.0** adds local undo, a shelf for unfinished work and read-only integrity checks. Commit objects and the index still use Git formats. The [roadmap and maintenance policy](docs/roadmap.md) explains what is supported, how changes are tested and which Git features are deliberately out of scope.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
@@ -54,12 +54,44 @@ cogit log --oneline
 | Fold all tracked changes into the last local save | `cogit amend` or `cogit amend "new message"` |
 | Undo the last local save but keep working files | `cogit unsave` |
 | Switch to a branch, creating it if needed | `cogit switch <name>` |
+| Move a tracked file, keeping edits | `cogit mv <old> <new>` |
+| Bring back a saved version | `cogit restore --from <revision> <path>` |
+| Preview, undo or redo a local operation | `cogit undo --preview`, `cogit undo`, `cogit redo` |
+| Set tracked work aside and bring it back | `cogit shelve`, `cogit unshelve` |
+| Name a save and compare it to current files | `cogit tag start`, `cogit diff start` |
+| See the parent graph | `cogit log --graph` |
+| Inspect repository integrity without repairing it | `cogit check`, `cogit check --full` |
 
 **Track once, then just save.** `track` registers a name, not a version. Edit `hello.txt` again, then run `cogit save "Update greeting"`. The current contents are saved. New files stay out until you track them. `track .` registers all currently present, non-ignored files under this directory, not files you create later. See [tracking and selective saves](docs/tracking.md).
 
 Use [`amend` and `unsave`](docs/editing-saves.md) only on unpublished saves. Both keep a backup of the original commit. Run `cogit diff` before amending: even when you supply a message, `amend` includes all tracked changes.
 
 Upgrading? If the overview says **Picked for save**, a previous `pick`, `add` or Git operation has already selected content. cogit preserves that version for the next save instead of replacing it with later edits. See [compatibility](docs/tracking.md#existing-picks).
+
+### Try the local history
+
+Continue in the quick-start directory immediately after the first save:
+
+```bash
+cogit tag start
+echo 'A second line' >> hello.txt
+cogit shelve
+cogit unshelve
+cogit mv hello.txt greeting.txt
+cogit undo --preview
+cogit undo
+cogit redo
+cogit save 'Move greeting'
+cogit restore --from start hello.txt
+cogit diff start --name-status
+cogit log --graph
+cogit check --full
+```
+
+`greeting.txt` keeps both lines. `hello.txt` is back with one line and is
+registered for the next save. Undo and redo did not add commits. The shelf and
+operation log are local to `.cogit`; **do not prune loose objects**, even ones
+Git calls dangling. [Learn how undo and shelving work](docs/operations.md).
 
 ## Compare with Git
 
@@ -162,7 +194,8 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 | Goal | Commands |
 | --- | --- |
 | [Create a repository](docs/repository.md) | `init` |
-| [Set a local commit identity](docs/config.md) | `config` |
+| [Set a commit identity](docs/config.md) | `config`, `config --global` |
+| [Use help and shell completion](docs/cli.md) | `help`, `completions bash`, `completions zsh` |
 | [Store and inspect objects](docs/objects.md) | `hash-object` (`hash`), `cat-file` (`cat`), `mktree`, `ls-tree` (`ls`) |
 | [Manage tracked paths](docs/tracking.md) | `track`, `forget`, `rm` |
 | [Explore Git’s index](docs/staging.md) | `ls-files`, `write-tree`, legacy `pick` / `unpick` |
@@ -170,9 +203,11 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 | [Record a snapshot](docs/commits.md) | `save`, `commit-tree` |
 | [Read history and inspect refs](docs/history.md) | `log` (`history`), `show`, `rev-parse` (`rev`), `update-ref` |
 | [Edit the last local save](docs/editing-saves.md) | `amend`, `unsave` |
-| [Create or switch branches](docs/branches.md) | `branch`, `switch` |
+| [Manage branches and tags](docs/branches.md) | `branch`, `branch -m`, `branch -d`, `switch`, `tag` |
 | [Integrate independent changes](docs/merge.md) | `merge` |
-| [Restore a tracked file from the index](docs/restore.md) | `restore` |
+| [Move or restore one file](docs/restore.md) | `mv`, `restore`, `restore --from` |
+| [Reverse a local operation or set work aside](docs/operations.md) | `undo`, `redo`, `shelve`, `unshelve` |
+| [Validate storage](docs/check.md) | `check`, `check --full` |
 | [Recover an interrupted update](docs/recovery.md) | `recover` |
 
 ## Compatibility
@@ -184,7 +219,7 @@ cogit implements a subset of Git's storage formats and workflows, not a drop-in 
 | Worktree | macOS and Linux; at most 128 path components of up to 255 bytes each; UTF-8 names on macOS, raw names on Linux | Windows, symlinks, submodules, `.git` and `.cogit` path components |
 | Files | Arbitrary bytes; regular files (`100644`), executables (`100755`), directories (`40000`) | Filters, LFS, tracking empty directories |
 | Objects | SHA-1, loose zlib-compressed blobs, trees, and commits; up to 128 MiB per object body | SHA-256, packs, garbage collection, network protocols |
-| History | Loose refs, symbolic/unborn/detached HEAD, multiple parents, minute offsets, multiline messages | Packed refs, reflogs, extra headers such as signatures, non-UTF-8 headers, NUL in messages |
+| History | Loose refs, lightweight commit tags, symbolic/unborn/detached HEAD, multiple parents, minute offsets, multiline messages | Packed refs, annotated tags, reflogs, extra headers such as signatures, non-UTF-8 headers, NUL in messages |
 | Index | Version 2, plus version 3 for intent-to-add; [limited ignore rules](docs/staging.md#ignore-rules) | Unmerged stages, other special flags, required extensions |
 | Merge | Fast-forward or independent path changes from a single best common ancestor | Line merging, rename detection, multiple merge bases, rebase |
 

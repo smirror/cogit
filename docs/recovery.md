@@ -2,7 +2,7 @@
 
 [Feature guides](README.md) · [Restore a single file](restore.md) · [Verify the result](#verify-the-result)
 
-Use this procedure when cogit reports **`unfinished worktree update`** after `save`, `amend`, `unsave`, `switch`, `merge`, `rm`, or `restore`. A rejected merge conflict or a missing file alone does not call for `recover`.
+Use this procedure when cogit reports **`unfinished worktree update`** after a file, index, ref, shelf or [local history](operations.md) update. A rejected merge conflict or a missing file alone does not call for `recover`.
 
 ## Before you write anything
 
@@ -16,9 +16,9 @@ Run `cogit recover` from the affected repository. It checks the journal, HEAD, i
 
 | State | Expected action |
 | --- | --- |
-| The new HEAD has not been published | Restore missing pre-operation files and the previous index. |
-| The new HEAD has been published | Verify the new files and index, then finish the update. |
-| An interrupted `rm` or `restore` left HEAD unchanged | Roll back the unfinished operation. |
+| Neither changed refs nor the new operation cursor have been published | Restore missing pre-operation files and the previous index. |
+| Changed refs have been published | Check the index and expected files, then finish publishing the operation cursor. |
+| Refs are unchanged but the new cursor is published | Finish the update, keeping the new index and files. |
 | Unexpected ref or index state, corrupt journal, or missing required object | Stop. Keep the backup and journal for manual investigation. |
 
 **Recovery never deletes a worktree file.** Before rollback, cogit lists any existing affected files that differ from their pre-operation state and stops. Even a file that matches the planned output byte for byte might have been created by someone else after the interruption. Review each listed file, move it outside the worktree, and retry `cogit recover`. Keep the moved copies until you have reviewed the result.
@@ -29,7 +29,7 @@ An interrupted `amend` or `unsave` can leave a [backup ref](editing-saves.md#fin
 
 ## Verify the result
 
-From the repository root, inspect `cogit status`, `cogit ls-files --stage`, and, if HEAD has a commit, `cogit log --oneline`. Compare them with your backup. For an independent integrity check, run `git --git-dir=.cogit --work-tree=. fsck --full`.
+From the repository root, inspect `cogit status`, `cogit ls-files --stage`, and, if HEAD has a commit, `cogit log --oneline`. Compare them with your backup. Run [cogit check](check.md). For an independent integrity check, run `git --git-dir=.cogit --work-tree=. fsck --full`.
 
 A `dangling blob` can be an unreferenced object from staging or a previous edit. It does not by itself mean corruption. A nonzero exit, `missing blob`, or a checksum mismatch needs investigation. Do not delete objects to silence the warning.
 

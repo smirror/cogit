@@ -24,7 +24,10 @@ For another integration suite, use the filename under `tests/` without `.rs` aft
 | What do you want to check? | Tests |
 | --- | --- |
 | Initialization, repository discovery and separation from `.git` | [CLI](../tests/cli.rs), [repository](../tests/repository.rs), [format checks](../tests/repository_format.rs) |
-| Local identity and environment overrides | [Config](../tests/config.rs) |
+| Local/global identity and environment overrides | [Config](../tests/config.rs) |
+| Moves, historical restores and integrity checks | [File operations](../tests/file_ops.rs), [check](../tests/check.rs) |
+| Graphs, tags, branch changes and comparing a revision | [Names](../tests/names.rs) |
+| Local history, interruptions and shelf conflicts | [Operations](../tests/operations.rs), [cursor](../src/workspace/operations.rs), [shelf](../tests/shelf.rs) |
 | Blob IDs, binary files, corrupt or truncated objects | [Object store](../tests/object_store.rs) |
 | Tree and commit encoding, parent order and timestamps | [Trees](../tests/tree.rs), [commits](../tests/commit.rs) |
 | Tracking, selective saves, forgetting files and Git intent-to-add | [Tracking](../tests/tracking.rs) |
