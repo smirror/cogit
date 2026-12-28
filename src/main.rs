@@ -1,6 +1,6 @@
 mod cmd;
 
-use clap::{Args, Parser};
+use clap::{Args, Parser, Subcommand};
 use cogit::object::id::ObjectId;
 use cogit::repository::Repository;
 use std::io::{self, Write};
@@ -12,8 +12,24 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Start: init → config → add <path> → diff --cached → save -m <message> → status → log.\nOnly staged changes go into a commit. Run 'cogit config --help' for identity setup.\nOnly listed commands are currently implemented."
+    after_help = "Run 'cogit' to see your branch, changes and next steps.\nStart: init → config → pick <path> → save <message> → log.\nRun 'cogit config --help' for identity setup.\nOnly listed commands are currently implemented."
 )]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Args)]
+struct Paths {
+    /// Select the entire repository when no paths are given.
+    #[arg(short = 'A', long)]
+    all: bool,
+    /// Files or directories, relative to the current directory.
+    #[arg(required_unless_present = "all")]
+    paths: Vec<PathBuf>,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Initialize or repair .cogit in the current directory.
     Init,
@@ -22,18 +38,34 @@ enum Command {
         after_help = "Examples:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\n  cogit config user.name\n  cogit config --list\n  cogit config --unset user.email\n\nSettings live in .cogit/config. Git identity environment variables override them."
     )]
     Config(cmd::config::ConfigArgs),
-    /// Stage selected paths, including deletions. Use -A for the whole repository.
-    Add {
-        #[arg(short = 'A', long)]
-        all: bool,
-        #[arg(required_unless_present = "all")]
-        paths: Vec<PathBuf>,
+    /// Pick the current version of each path for the next save, including deletions.
+    #[command(visible_alias = "add")]
+    Pick(Paths),
+    /// Undo a pick without changing your working files.
+    Unpick(Paths),
+    /// Save only picked changes. Edits made after picking stay on disk.
+    #[command(
+        visible_alias = "commit",
+        override_usage = "cogit save <MESSAGE>\n       cogit save -m <MESSAGE>",
+        after_help = "Example: cogit save 'Fix a typo'\nSet your identity once per repository:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\nGIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL\noverride individual settings.\n\nUse 'cogit pick <path>' and review with 'cogit diff --cached'.\n'cogit commit -m <message>' and 'cogit save -m <message>' also work."
+    )]
+    Save {
+        #[arg(
+            required_unless_present = "option_message",
+            conflicts_with = "option_message"
+        )]
+        message: Option<String>,
+        #[arg(short = 'm', long = "message", value_name = "MESSAGE")]
+        option_message: Option<String>,
     },
     /// List local branches, or create one at HEAD without switching.
     Branch { name: Option<String> },
     /// Fast-forward or merge independent path changes from a local branch.
     Merge { name: String },
-    /// Select a local branch. Requires a clean index and tracked files.
+    /// Switch to a branch, creating it at the current commit if missing.
+    #[command(
+        after_help = "Make a first save before creating a branch. Pick and save edits to tracked files before changing branches."
+    )]
     Switch { name: String },
     /// Restore a named tracked file from the index; never removes untracked files.
     Restore {
@@ -44,19 +76,10 @@ enum Command {
     },
     /// Recover files and index after an interrupted worktree operation.
     Recover,
-    /// Remove unchanged tracked files and stage their deletion.
+    /// Remove unchanged tracked files and pick their deletion.
     Rm {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
-    },
-    /// Record staged changes only; requires author and committer identities.
-    #[command(
-        visible_alias = "save",
-        after_help = "Set your identity once per repository:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\nGIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL\noverride individual settings.\n\nStage files with 'cogit add <path>' and review with 'cogit diff --cached'.\n'cogit save -m <message>' is identical to 'cogit commit -m <message>'.\nEdits made after staging stay in the worktree and are not recorded."
-    )]
-    Commit {
-        #[arg(short = 'm', long)]
-        message: String,
     },
     /// Show staged (left), unstaged (right) and untracked (??) paths.
     #[command(visible_alias = "st")]
@@ -67,6 +90,16 @@ enum Command {
         cached: bool,
         #[arg(long)]
         name_status: bool,
+    },
+    /// Show each reachable commit once, breadth first in parent order.
+    #[command(visible_alias = "history")]
+    Log {
+        /// Starting commit ID, branch or full ref.
+        #[arg(default_value = "HEAD")]
+        revision: String,
+        /// Print only the full ID and first message line.
+        #[arg(long)]
+        oneline: bool,
     },
     /// Store a tree made only from the index and print its ID.
     WriteTree,
@@ -93,16 +126,6 @@ enum Command {
     /// Resolve HEAD, a local branch, full ref or full object ID.
     #[command(visible_alias = "rev")]
     RevParse { revision: String },
-    /// Show each reachable commit once, breadth first in parent order.
-    #[command(visible_alias = "history")]
-    Log {
-        /// Starting commit ID, branch or full ref.
-        #[arg(default_value = "HEAD")]
-        revision: String,
-        /// Print only the full ID and first message line.
-        #[arg(long)]
-        oneline: bool,
-    },
     /// Move a loose ref only if its current ID matches OLD. Leaves worktree files alone.
     UpdateRef {
         /// HEAD or a full refs/... name.
@@ -164,8 +187,12 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
         Command::Config(args) => cmd::config::run(args),
-        Command::Add { paths, .. } => {
+        Command::Pick(Paths { paths, .. }) => {
             cogit::stage::add(&Repository::discover(".")?, &paths)?;
+            Ok(Vec::new())
+        }
+        Command::Unpick(Paths { paths, .. }) => {
+            cogit::stage::unpick(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
         Command::Branch { name } => {
@@ -180,8 +207,13 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         }
         Command::Merge { name } => cmd::merge::merge(&name),
         Command::Switch { name } => {
-            cogit::branch::switch(&Repository::discover(".")?, &name)?;
-            Ok(format!("Switched to {name}\n").into_bytes())
+            use cogit::branch::SwitchResult;
+            let action = match cogit::branch::switch(&Repository::discover(".")?, &name)? {
+                SwitchResult::Current => "Already on",
+                SwitchResult::Created => "Created and switched to",
+                SwitchResult::Switched => "Switched to",
+            };
+            Ok(format!("{action} {name}\n").into_bytes())
         }
         Command::Restore { path, expect } => {
             cogit::workspace::restore(&Repository::discover(".")?, &path, expect)?;
@@ -195,8 +227,11 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::stage::rm(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
-        Command::Commit { message } => cmd::daily::commit(message),
-        Command::Status => cmd::daily::status(),
+        Command::Save {
+            message,
+            option_message,
+        } => cmd::daily::commit(message.or(option_message).expect("clap requires a message")),
+        Command::Status => cmd::daily::status(false),
         Command::Diff {
             cached,
             name_status,
@@ -249,7 +284,11 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
 }
 
 fn main() -> ExitCode {
-    let output = match run(Command::parse()) {
+    let result = match Cli::parse().command {
+        Some(command) => run(command),
+        None => cmd::daily::status(true),
+    };
+    let output = match result {
         Ok(output) => output,
         Err(error) => {
             eprintln!("cogit: {error}");

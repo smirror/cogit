@@ -23,12 +23,12 @@ Now let `main` change `note` and `topic` change `extra`. Both branches start fro
 
 ```sh
 printf 'C\n' > note
-cogit add note
-left=$(cogit commit -m 'edit note on main')
+cogit pick note
+left=$(cogit save 'edit note on main')
 cogit switch topic
 printf 'updated on topic\n' > extra
-cogit add extra
-right=$(cogit commit -m 'edit extra on topic')
+cogit pick extra
+right=$(cogit save 'edit extra on topic')
 cogit switch main
 cogit merge topic
 cogit cat-file -p HEAD

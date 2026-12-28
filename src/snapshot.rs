@@ -10,7 +10,12 @@ use std::io;
 pub const MAX_DEPTH: usize = 128;
 
 pub fn head(repo: &Repository) -> io::Result<Snapshot> {
-    match repo.resolve_ref("HEAD")?.id {
+    from_tip(repo, repo.resolve_ref("HEAD")?.id)
+}
+
+/// Use the same tip the caller displays or locks, including an unborn branch.
+pub fn from_tip(repo: &Repository, tip: Option<ObjectId>) -> io::Result<Snapshot> {
+    match tip {
         Some(id) => from_commit(repo, id),
         None => Ok(Snapshot::new()),
     }

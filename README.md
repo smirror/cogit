@@ -32,12 +32,26 @@ cogit init
 cogit config user.name "CoGit Demo"
 cogit config user.email demo@example.com
 echo "Hello" > hello.txt
-cogit add hello.txt
-cogit save -m "First commit"
+cogit pick hello.txt
+cogit
+cogit save "First commit"
 cogit log --oneline
 ```
 
 `cogit config --list` shows the identity saved in `.cogit/config`. It does not change your Git settings. See [configuration](docs/config.md) for overrides and removal. The practice directory remains available for inspection; use `pwd` to find it and `cd -` to return to the source root.
+
+### Everyday commands
+
+| To… | Run |
+| --- | --- |
+| See your branch, changes and next steps | `cogit` |
+| Choose the current contents of a file or directory | `cogit pick <path>` |
+| Undo that choice without changing the files | `cogit unpick <path>` |
+| Review picked changes or later edits | `cogit diff --staged` or `cogit diff` |
+| Record only what you picked | `cogit save "message"` |
+| Switch to a branch, creating it if needed | `cogit switch <name>` |
+
+`pick` captures a version, not just a filename. If you edit the file again, run `pick` again to include that edit. `pick .` and `unpick .` apply to the current directory and its descendants. The older `add`, `commit -m`, `save -m` and compact `status` commands still work.
 
 ## Compare with Git
 
@@ -45,7 +59,7 @@ The following two optional walkthroughs require Git. Run each from the source ro
 
 ### Commit what you staged
 
-The **index** is the snapshot you are preparing to commit. Here you stage `A`, then edit the file to contain `B`. `save` is an alias for `commit`: both record the index, leaving the later edit on disk.
+The **index** is the snapshot you are preparing to commit. Here you pick `A`, then edit the file to contain `B`. `save` records the index, leaving the later edit on disk.
 
 ```sh
 cargo build --locked
@@ -59,23 +73,26 @@ cargo build --locked
   "$cogit" config user.name 'CoGit Demo'
   "$cogit" config user.email demo@example.com
   printf 'A\n' > note
-  "$cogit" add note
+  "$cogit" pick note
   printf 'B\n' > note
+  "$cogit"                       # note is both picked and modified
   "$cogit" status                # AM note: staged addition, then modified
   "$cogit" diff --cached         # +A
   "$cogit" diff                  # -A and +B
-  "$cogit" save -m 'record A'
+  "$cogit" save 'record A'
   "$cogit" st                    #  M note: B is still unstaged
   test "$(git --git-dir=.cogit show HEAD:note)" = A
   test "$(cat note)" = B
 
-  "$cogit" add note
-  "$cogit" commit -m 'record B'
-  "$cogit" branch topic
-  "$cogit" switch topic
+  "$cogit" pick note
+  "$cogit" unpick note
+  test "$("$cogit" status)" = ' M note'
+  "$cogit" pick note
+  "$cogit" save 'record B'
+  "$cogit" switch topic          # Creates topic at the current commit
   printf 'example\n' > extra
-  "$cogit" add extra
-  "$cogit" save -m 'add extra'
+  "$cogit" pick extra
+  "$cogit" save 'add extra'
   "$cogit" switch main
   "$cogit" merge topic           # Fast-forward
   "$cogit" log --oneline         # add extra, record B, record A
@@ -139,9 +156,9 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 | [Create a repository](docs/repository.md) | `init` |
 | [Set a local commit identity](docs/config.md) | `config` |
 | [Store and inspect objects](docs/objects.md) | `hash-object` (`hash`), `cat-file` (`cat`), `mktree`, `ls-tree` (`ls`) |
-| [Choose what to record](docs/staging.md) | `add`, `rm`, `ls-files`, `write-tree` |
-| [Review changes](docs/status-diff.md) | `status` (`st`), `diff`, `diff --cached` |
-| [Record a snapshot](docs/commits.md) | `commit` (`save`), `commit-tree` |
+| [Choose what to record](docs/staging.md) | `pick` (`add`), `unpick`, `rm`, `ls-files`, `write-tree` |
+| [Review changes](docs/status-diff.md) | `cogit` (no arguments), `status` (`st`), `diff`, `diff --cached` |
+| [Record a snapshot](docs/commits.md) | `save` (`commit`), `commit-tree` |
 | [Read history and inspect refs](docs/history.md) | `log` (`history`), `rev-parse` (`rev`), `update-ref` |
 | [Create or switch branches](docs/branches.md) | `branch`, `switch` |
 | [Integrate independent changes](docs/merge.md) | `merge` |

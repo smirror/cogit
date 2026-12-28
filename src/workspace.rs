@@ -58,15 +58,15 @@ impl<'a> Workspace<'a> {
     }
 
     pub fn ensure_clean(&self) -> io::Result<()> {
-        if snapshot::head(self.repo)? != self.index {
+        if snapshot::from_tip(self.repo, self.head.id)? != self.index {
             return Err(invalid(
-                "staged changes; commit them before switching or merging",
+                "picked changes; save them before switching or merging",
             ));
         }
         for (path, item) in &self.index {
             if current(self.repo, path)? != Some(*item) {
                 return Err(invalid(format!(
-                    "dirty tracked path {:?}; save your changes first",
+                    "modified tracked path {:?}; pick and save your changes first",
                     String::from_utf8_lossy(path)
                 )));
             }

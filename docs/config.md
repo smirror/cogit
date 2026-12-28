@@ -26,7 +26,7 @@ user.email=demo@example.com
 
 ## Which identity is recorded?
 
-`commit`, `save`, `commit-tree`, and two-parent merges use the same identity rules. Both author and committer default to the saved name and email. A `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, or `GIT_COMMITTER_EMAIL` environment variable overrides only that field. For example, `GIT_AUTHOR_NAME='Another Author' cogit commit -m 'Record contribution'` changes the author name for that commit only. An explicitly empty value fails rather than falling back silently.
+`commit`, `save`, `commit-tree`, and two-parent merges use the same identity rules. Both author and committer default to the saved name and email. A `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, or `GIT_COMMITTER_EMAIL` environment variable overrides only that field. For example, `GIT_AUTHOR_NAME='Another Author' cogit save 'Record contribution'` changes the author name for that commit only. An explicitly empty value fails rather than falling back silently.
 
 If a required field is missing, CoGit reports the setting and environment variable to supply. Verify the identity on a stored commit with `cogit cat-file -p HEAD`. Changing the local settings does not rewrite existing commits.
 

@@ -6,7 +6,7 @@ The previous exercise stored a blob and a tree, but neither operation added `not
 
 ```sh
 cogit ls-files
-cogit add note
+cogit pick note
 cogit ls-files --stage
 test "$(cogit write-tree)" = "$tree"
 printf 'B\n' > note
@@ -19,11 +19,14 @@ The first listing is empty. Both later listings show `100644`, the blob ID for `
 
 | Command | Effect |
 | --- | --- |
-| `cogit add note src` | Stage additions, edits, and deletions under the specified paths. |
-| `cogit add .` | Limit staging to the current directory and its descendants. |
-| `cogit add -A` | Stage across the whole repository, even from a subdirectory. Explicit paths narrow the scope. |
+| `cogit pick note src` | Stage additions, edits, and deletions under the specified paths. `add` is an alias for `pick`. |
+| `cogit unpick note` | Reset the index entry to the last saved version without changing the working file. A new file becomes untracked again. |
+| `cogit pick .` / `cogit unpick .` | Limit the operation to the current directory and its descendants. |
+| `cogit pick -A` / `cogit unpick -A` | Apply across the whole repository, even from a subdirectory. Explicit paths narrow the scope. |
 | `cogit rm note` | Remove an unchanged tracked file and stage its deletion. Refuse staged or unstaged edits. |
 | `cogit ls-files -s -z` | List mode, ID, stage, and raw name with NUL record terminators. |
+
+Before the first save, `unpick` simply removes the chosen entries from the index. For a picked deletion, `unpick` restores the index entry, **not** the file. If you edited a file after picking it, unpicking keeps the newest file on disk but drops the intermediate version from the index. Review `cogit diff --staged` first.
 
 Paths are literal and relative to the current directory. Absolute paths, `..`, metadata components (`.git`, `.cogit`), and traversal through symlinks are rejected. Empty directories are not tracked. Avoid file/directory swaps and names that differ only by case or Unicode normalization.
 

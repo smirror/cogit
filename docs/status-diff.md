@@ -5,13 +5,16 @@
 At this point the index contains `A`, the file on disk contains `B`, and there is no commit yet.
 
 ```sh
+cogit
 cogit status
 cogit diff --cached
 cogit diff
 cogit diff --name-status
 ```
 
-`status` (alias `st`) prints `AM note`. These letters describe **two different comparisons**:
+With no arguments, `cogit` shows the branch and suggests what to do next. `note` appears twice: `A` is **Picked for save**, while the later edit to `B` is **Not picked**. Picking it again would replace `A` with `B` in the index.
+
+For compact output, `status` (alias `st`) prints `AM note`. These letters describe **two different comparisons**:
 
 ```text
 HEAD (empty)  -- A: added -->  index (A)  -- M: modified -->  worktree (B)
