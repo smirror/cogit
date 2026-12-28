@@ -1,6 +1,6 @@
 # Recover an interrupted worktree update
 
-[Feature guides](README.md) · [Restore a single file](restore.md) · [Verification](e3-e4.md)
+[Feature guides](README.md) · [Restore a single file](restore.md) · [Verify the result](#verify-the-result)
 
 Use this procedure when CoGit reports **`unfinished worktree update`** after `save`, `switch`, `merge`, `rm`, or `restore`. A rejected merge conflict or a missing file alone does not call for `recover`.
 
