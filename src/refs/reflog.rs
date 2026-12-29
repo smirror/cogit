@@ -1,5 +1,8 @@
 //! Reflogs record effective object IDs. They neither read nor advance the
 //! workspace's undo cursor; replay is itself another ref movement.
+mod expire;
+mod rewrite;
+
 use super::*;
 use crate::object::commit::Signature;
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -189,38 +192,135 @@ impl HeadLogs {
     }
 }
 
+const LIMIT: u64 = 16 * 1024 * 1024;
+
+fn log_name(spec: &str) -> io::Result<String> {
+    let name = if spec == "HEAD" || spec.starts_with("refs/") {
+        spec.to_owned()
+    } else {
+        format!("refs/heads/{spec}")
+    };
+    validate(&name)?;
+    Ok(name)
+}
+
+fn branch_log(repo: &Repository, spec: &str) -> io::Result<String> {
+    let name = log_name(spec)?;
+    if name != "HEAD" && !name.starts_with("refs/heads/") {
+        return Err(invalid("expected HEAD or a local branch reflog"));
+    }
+    if spec != name && repo.resolve_ref(&format!("refs/tags/{spec}"))?.id.is_some() {
+        return Err(invalid("specify an unambiguous refs/heads/... name"));
+    }
+    Ok(name)
+}
+
+fn read_log(repo: &Repository, name: &str) -> io::Result<String> {
+    let file = regular(repo, &format!("logs/{name}"))?;
+    Logs::validate_file(&file)?;
+    let mut data = String::new();
+    file.take(LIMIT + 1).read_to_string(&mut data)?;
+    Ok(data)
+}
+
+// File order is authoritative, including ties and clock skew. Keep the source
+// bytes alongside the logical record: expiry must not normalize survivors.
+struct Entry<'a> {
+    old: ObjectId,
+    new: ObjectId,
+    seconds: u64,
+    message: &'a str,
+    raw: &'a str,
+}
+
+fn parse(data: &str) -> io::Result<Vec<Entry<'_>>> {
+    let bad = || invalid("invalid or oversized reflog");
+    if data.len() as u64 > LIMIT || (!data.is_empty() && !data.ends_with('\n')) {
+        return Err(bad());
+    }
+    data.split_inclusive('\n')
+        .map(|raw| {
+            let line = raw.strip_suffix('\n').ok_or_else(bad)?;
+            let (old, rest) = line.split_once(' ').ok_or_else(bad)?;
+            let (new, rest) = rest.split_once(' ').ok_or_else(bad)?;
+            let (who, message) = rest.split_once('\t').unwrap_or((rest, ""));
+            let old = old.parse::<ObjectId>().map_err(|_| bad())?;
+            let new = new.parse::<ObjectId>().map_err(|_| bad())?;
+            crate::object::tag::parse_signature(who)?;
+            let seconds = who
+                .rsplit(' ')
+                .nth(1)
+                .ok_or_else(bad)?
+                .parse()
+                .map_err(|_| bad())?;
+            if (old == ZERO && new == ZERO) || message.chars().any(char::is_control) {
+                return Err(bad());
+            }
+            Ok(Entry {
+                old,
+                new,
+                seconds,
+                message,
+                raw,
+            })
+        })
+        .collect()
+}
+
 impl Repository {
     /// Newest first, including deletion records and same-ID checkouts. Native
     /// Git can omit the tab when an update has no descriptive message.
     pub fn reflog(&self, spec: &str) -> io::Result<String> {
-        let name = if spec == "HEAD" || spec.starts_with("refs/") {
-            spec.to_owned()
-        } else {
-            format!("refs/heads/{spec}")
-        };
-        validate(&name)?;
-        let file = regular(self, &format!("logs/{name}"))?;
-        let mut data = String::new();
-        const LIMIT: u64 = 16 * 1024 * 1024;
-        file.take(LIMIT + 1).read_to_string(&mut data)?;
-        let bad = || invalid("invalid or oversized reflog");
-        if data.len() as u64 > LIMIT || (!data.is_empty() && !data.ends_with('\n')) {
-            return Err(bad());
-        }
-        let mut out = String::new();
         use std::fmt::Write;
-        for (i, line) in data.lines().rev().enumerate() {
-            let (old, rest) = line.split_once(' ').ok_or_else(bad)?;
-            let (new, rest) = rest.split_once(' ').ok_or_else(bad)?;
-            let (who, msg) = rest.split_once('\t').unwrap_or((rest, ""));
-            old.parse::<ObjectId>().map_err(|_| bad())?;
-            new.parse::<ObjectId>().map_err(|_| bad())?;
-            crate::object::tag::parse_signature(who)?;
-            if msg.chars().any(char::is_control) {
-                return Err(bad());
-            }
-            writeln!(out, "{new} {spec}@{{{i}}}: {msg}").unwrap();
+        let data = read_log(self, &log_name(spec)?)?;
+        let mut out = String::new();
+        for (i, entry) in parse(&data)?.iter().rev().enumerate() {
+            writeln!(out, "{} {spec}@{{{i}}}: {}", entry.new, entry.message).unwrap();
         }
         Ok(out)
+    }
+
+    pub(crate) fn reflog_ids(&self, name: &str) -> io::Result<Vec<ObjectId>> {
+        validate(name)?;
+        let data = read_log(self, name)?;
+        Ok(parse(&data)?
+            .iter()
+            .flat_map(|e| [e.old, e.new])
+            .filter(|&id| id != ZERO)
+            .collect())
+    }
+
+    pub(super) fn reflog_revision(&self, spec: &str, suffix: &str) -> io::Result<ObjectId> {
+        let bad = || invalid("expected HEAD@{n} or branch@{n} with a numeric index");
+        let index = suffix
+            .strip_suffix('}')
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(bad)?;
+        let name = branch_log(self, spec)?;
+        let current = self.resolve_ref(&name)?;
+        let tip = current.id.ok_or_else(|| invalid("missing reflog ref"))?;
+        let data = read_log(self, &name)?;
+        check_unlocked(self, &format!("logs/{name}"))?;
+        for link in &current.chain {
+            check_unlocked(self, link)?;
+        }
+        if self.resolve_ref(&name)? != current {
+            return Err(changed());
+        }
+        let entries = parse(&data)?;
+        // Git uses the live value at zero (even after expiring every entry),
+        // and can reach one step before the oldest retained movement.
+        let id = if index == 0 {
+            tip
+        } else if index == entries.len() {
+            entries[0].old
+        } else {
+            entries.iter().rev().nth(index).map_or(ZERO, |e| e.new)
+        };
+        if id == ZERO {
+            return Err(invalid(format!("no value for {spec}@{{{index}}}")));
+        }
+        Ok(id)
     }
 }

@@ -1,7 +1,7 @@
 //! Logical names alone are insufficient: deleting a loose ref can uncover
 //! its packed predecessor, and the old side of a deleted reflog is still live.
 use super::{invalid, Inventory, ObjectId, Repository, Roots};
-use crate::{graph::CommitGraph, index, refs};
+use crate::{graph::CommitGraph, index};
 use std::{fs, io};
 
 fn bad() -> io::Error {
@@ -34,21 +34,6 @@ fn packed(repo: &Repository, roots: &mut Roots) -> io::Result<()> {
             let target = oid(&line[1..])?;
             if repo.peel(id, repo.objects().read(&id)?)?.0 != target || target == id {
                 return Err(bad());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn reflog(repo: &Repository, path: &str, name: &str, roots: &mut Roots) -> io::Result<()> {
-    refs::validate(name)?;
-    repo.reflog(name)?; // validate identities, delimiters and complete lines
-    for line in fs::read_to_string(repo.git_dir().join(path))?.lines() {
-        let mut fields = line.split(' ');
-        for _ in 0..2 {
-            let id = oid(fields.next().ok_or_else(bad)?)?;
-            if id.as_bytes() != &[0; 20] {
-                roots.insert((id, None));
             }
         }
     }
@@ -155,7 +140,10 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
         if let Some(id) = path.strip_prefix("operation-") {
             operations.insert(id);
         } else if let Some(name) = path.strip_prefix("logs/") {
-            reflog(repo, path, name, &mut roots)?;
+            let commit = name == "HEAD" || name.starts_with("refs/heads/");
+            for id in repo.reflog_ids(name)? {
+                roots.insert((id, commit.then_some("commit")));
+            }
         } else if let Some(id) = path.strip_prefix("sharedindex.") {
             let bytes = fs::read(repo.git_dir().join(path))?;
             if !bytes.ends_with(oid(id)?.as_bytes()) {

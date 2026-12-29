@@ -136,6 +136,13 @@ impl Stamp {
 }
 
 pub(super) fn inventory(repo: &Repository, skip: Option<&Path>) -> io::Result<Inventory> {
+    inventory_except(repo, |path| Some(path) == skip)
+}
+
+pub(super) fn inventory_except(
+    repo: &Repository,
+    skip: impl Fn(&Path) -> bool,
+) -> io::Result<Inventory> {
     let mut files = Inventory::new();
     let mut pending = vec![repo.git_dir().to_owned()];
     while let Some(dir) = pending.pop() {
@@ -144,7 +151,7 @@ pub(super) fn inventory(repo: &Repository, skip: Option<&Path>) -> io::Result<In
         }
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
-            if Some(path.as_path()) == skip {
+            if skip(&path) {
                 continue;
             }
             let name = path

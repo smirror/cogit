@@ -33,6 +33,8 @@ Only missing files with a known preimage are recreated. An old journal may descr
 
 An interrupted `amend` or `unsave` can leave a [backup ref](editing-saves.md#find-the-original-save) even if the branch did not move. Recovery checks the branch and index, not the presence of that backup. Neither operation writes working files.
 
+If an explicit [reflog expiry](internals-expiry.md) stops with a log lock, keep both the log and its lock. Stop all writers, preserve a complete backup, and compare both copies with your pre-expiry backup and preview. The lock can contain the original log after exchange. Do not discard either copy or retry blindly.
+
 `recover` does not repair a missing pack or index partner, rebuild reflogs or reverse [garbage collection](check.md). Preserve any incomplete pack pair or `.cogit/gc-*` directory along with the live store. Do not prune or rerun maintenance to clear an error.
 
 ## Verify the result

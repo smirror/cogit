@@ -11,8 +11,9 @@
 - **0.5 — merge a history with more than one best base.** Construct a [criss-cross history](internals-merge.md#two-best-bases), then compare real common ancestors with a recursively synthesized snapshot.
 - **0.6 — trace individual lines.** [Blame](internals-blame.md) combines parent order, rename detection and shortest edit scripts to attribute saved text.
 - **0.7 — edit a private series.** [Interactive rebase](internals-interactive.md) reorders, combines and splits local changes while keeping the original checkout until publication.
+- **0.8 — retain movements deliberately.** Use [numeric selectors and explicit expiry](internals-expiry.md) to distinguish reflog positions, reachability and undo history.
 
-Next topics, in order: reflog selectors and expiry, split commit graphs, multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
+Next topics, in order: split commit graphs, multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
 
 ## Feature releases
 

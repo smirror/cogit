@@ -193,7 +193,10 @@ impl Repository {
             .strip_suffix("^{commit}")
             .or_else(|| spec.strip_suffix("^{}"));
         let spec = peeled.unwrap_or(spec);
-        let id = if let Ok(id) = spec.parse::<ObjectId>() {
+        let selector = spec.split_once("@{");
+        let id = if let Some((name, suffix)) = selector {
+            self.reflog_revision(name, suffix)?
+        } else if let Ok(id) = spec.parse::<ObjectId>() {
             id
         } else {
             let resolved = if spec == "HEAD" || spec.starts_with("refs/") {
@@ -222,6 +225,9 @@ impl Repository {
             })?
         };
         let object = self.objects().read(&id)?;
+        if selector.is_some() && !matches!(object, Object::Commit(_)) {
+            return Err(invalid("expected commit in branch reflog"));
+        }
         if peeled.is_none() {
             return Ok((id, object));
         }
@@ -673,7 +679,11 @@ impl<'a> RefLock<'a> {
     }
 
     fn acquire_path(repo: &Repository, name: &'a str) -> io::Result<Self> {
-        let (dir, leaf) = path_parent(repo, name, true)?;
+        Self::lock_path(repo, name, true)
+    }
+
+    fn lock_path(repo: &Repository, name: &'a str, create_parents: bool) -> io::Result<Self> {
+        let (dir, leaf) = path_parent(repo, name, create_parents)?;
         let lock = format!("{leaf}.lock");
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -694,6 +704,16 @@ impl<'a> RefLock<'a> {
             file: file.into(),
             published: false,
         })
+    }
+
+    fn owns_lock(&self) -> io::Result<bool> {
+        self.matches(&self.file, &self.lock)
+    }
+
+    fn matches(&self, file: &File, name: &str) -> io::Result<bool> {
+        let held = rustix::fs::fstat(file)?;
+        let visible = rustix::fs::statat(&self.dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        Ok(held.st_dev == visible.st_dev && held.st_ino == visible.st_ino && held.st_nlink == 1)
     }
 
     fn publish(&mut self, value: impl std::fmt::Display) -> io::Result<()> {
@@ -718,7 +738,7 @@ impl<'a> RefLock<'a> {
 
 impl Drop for RefLock<'_> {
     fn drop(&mut self) {
-        if !self.published {
+        if !self.published && self.owns_lock().unwrap_or(false) {
             let _ = unlinkat(&self.dir, self.lock.as_str(), AtFlags::empty());
         }
     }

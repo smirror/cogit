@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 — 2026-12-29
+
+### Resolve and expire reflog entries
+
+- Resolve numeric `HEAD@{n}` and branch selectors in revision-taking commands. Movement order, not timestamps or parent count, determines the result.
+- Preview `reflog expire NAME --expire SECONDS` or `--expire-unreachable SECONDS` using absolute Unix cutoffs. Only explicit `--apply` can rewrite a log. One invocation affects one log, never the ref or the object store. There is no automatic expiry.
+- The new lab compares retained records with Git, explains reachability and demonstrates the cutoff boundary. Publication requires a filesystem supporting atomic exchange.
+
+No migration is required. Back up the entire repository before maintenance. Expiry is not undoable and can change what a later GC retains. Preserve interrupted transactions for inspection.
+
 ## 0.7.0 — 2026-12-29
 
 ### Edit an unpublished local series
