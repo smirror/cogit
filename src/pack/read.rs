@@ -145,6 +145,23 @@ impl Pack {
         self.entries.iter().map(|e| e.row.id)
     }
 
+    pub fn rows(&self) -> impl Iterator<Item = Row> + '_ {
+        self.entries.iter().map(|e| e.row)
+    }
+
+    pub fn read_at(&self, id: &ObjectId, offset: usize) -> io::Result<Vec<u8>> {
+        let pos = self
+            .order
+            .binary_search_by_key(&offset, |&i| self.entries[i].row.offset)
+            .map_err(|_| invalid("multi-pack-index offset is not an entry"))?;
+        let i = self.order[pos];
+        if self.entries[i].row.id != *id {
+            return Err(invalid("multi-pack-index offset names another object"));
+        }
+        let mut budget = super::MAX_WORK;
+        self.raw(i, &mut budget)
+    }
+
     pub fn verify(&self, budget: &mut usize) -> io::Result<()> {
         for i in 0..self.entries.len() {
             self.resolve(i, budget)?;
@@ -191,6 +208,10 @@ impl Pack {
             .entries
             .binary_search_by_key(id, |e| e.row.id)
             .map_err(|_| invalid("ID not present in pack index"))?;
+        self.raw(i, budget)
+    }
+
+    fn raw(&self, i: usize, budget: &mut usize) -> io::Result<Vec<u8>> {
         let object = self.resolve(i, budget)?;
         let mut raw = format!("{} {}\0", object.kind, object.body.len()).into_bytes();
         raw.extend_from_slice(&object.body);

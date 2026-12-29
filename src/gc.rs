@@ -121,6 +121,9 @@ impl Maintenance {
         {
             return Err(changed());
         }
+        if before.contains_key("objects/pack/multi-pack-index") {
+            pack::midx::verify(repo)?;
+        }
         let plan = mark(repo, &before)?;
         Ok(Self {
             _objects: objects,
@@ -173,6 +176,13 @@ pub fn run(repo: &Repository, apply: bool) -> io::Result<Vec<u8>> {
         writeln!(out, "unreferenced {id}")?;
     }
     if apply {
+        // Git rejects an empty MIDX. Do not silently discard an existing
+        // index or publish one referring to retired packs.
+        if before.contains_key("objects/pack/multi-pack-index") && plan.keep.is_empty() {
+            return Err(invalid(
+                "refusing to discard multi-pack-index: no objects would remain",
+            ));
+        }
         let staged = Staged::prepare(repo, before, &plan.keep)?;
         let retired = staged.publish(repo, workspace, before)?;
         let after = retired.finish(repo, before)?;

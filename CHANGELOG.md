@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0 — 2026-12-29
+
+### Look up objects across packs
+
+- `multi-pack-index write` and `verify` build and validate a Git-compatible single-file MIDX v1. Packed reads try the selected location, verify the object's contents and fall back to individual indexes for unusable hints.
+- `pack` refreshes an existing supported MIDX. Collection verifies it and builds a replacement from the surviving objects. Corrupt loose objects are never hidden by a pack lookup.
+- The new lab compares 64 packs with and without the extra index, including the cost of loading it. Incremental MIDX chains and bitmap extensions are not supported.
+
+The index is optional. Back up the complete repository before maintenance; older readers may refuse repositories containing the new metadata.
+
 ## 0.9.0 — 2026-12-29
 
 ### Update commit graphs in layers

@@ -2,6 +2,7 @@
 //! object is correct: verify the pack and resolve IDs from canonical bytes.
 mod delta;
 mod index;
+pub mod midx;
 mod read;
 mod write;
 
@@ -106,6 +107,10 @@ fn indexes(root: &Path) -> io::Result<BTreeSet<PathBuf>> {
     for item in fs::read_dir(dir)? {
         let item = item?;
         let path = item.path();
+        // An optional MIDX (even a dangling symlink) is not a pack pair.
+        if item.file_name() == midx::NAME {
+            continue;
+        }
         let ty = item.file_type()?;
         if ty.is_symlink() {
             return Err(invalid("symlink in pack directory"));
@@ -137,7 +142,10 @@ fn load(path: &Path, want: Option<&ObjectId>) -> io::Result<Option<Pack>> {
     Pack::parse(data, &rows, hash).map(Some)
 }
 
-pub(crate) fn read(root: &Path, id: &ObjectId) -> io::Result<Vec<u8>> {
+pub(crate) fn read(root: &Path, id: &ObjectId, cache: &midx::Cache) -> io::Result<Vec<u8>> {
+    if let Some(raw) = cache.read(root, id) {
+        return Ok(raw);
+    }
     for path in indexes(root)? {
         if let Some(pack) = load(&path, Some(id))? {
             let mut budget = MAX_WORK;
@@ -268,6 +276,15 @@ fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Write precisely `ids` as a self-contained pair; return the `pack-<id>` suffix.
 /// The caller holds the workspace guard and owns any later pruning policy.
 pub fn repack(repo: &Repository, ids: &BTreeSet<ObjectId>) -> io::Result<ObjectId> {
+    write_pair(repo, ids, true)
+}
+
+// GC refreshes the private index only after removing superseded pairs.
+pub(crate) fn write_pair(
+    repo: &Repository,
+    ids: &BTreeSet<ObjectId>,
+    refresh: bool,
+) -> io::Result<ObjectId> {
     if ids.len() > MAX_COUNT {
         return Err(invalid("too many objects to pack"));
     }
@@ -325,12 +342,19 @@ pub fn repack(repo: &Repository, ids: &BTreeSet<ObjectId>) -> io::Result<ObjectI
         return Err(invalid("too many pack files"));
     }
     match fs::create_dir(&dir) {
-        Ok(()) => (),
+        Ok(()) => File::open(&root)?.sync_all()?,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => require_directory(&dir)?,
         Err(e) => return Err(e),
     }
+    let lock = midx::Lock::acquire(&root)?;
+    let update = refresh && lock.refresh_needed(&root)?;
     publish(&path, &pack.data)?;
     publish(&path.with_extension("idx"), &index)?;
+    File::open(&dir)?.sync_all()?;
+    if update {
+        drop(pack);
+        lock.rebuild(&root)?;
+    }
     Ok(id)
 }
 

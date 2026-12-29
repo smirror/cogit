@@ -19,11 +19,15 @@ static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Debug)]
 pub struct ObjectStore {
     root: PathBuf,
+    midx: crate::pack::midx::Cache,
 }
 
 impl ObjectStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            midx: Default::default(),
+        }
     }
 
     /// Compress and atomically publish a blob without replacing an existing object.
@@ -95,7 +99,9 @@ impl ObjectStore {
     /// re-encoding the payload. A corrupt loose copy always wins over fallback.
     pub fn read_raw(&self, object_id: &ObjectId) -> io::Result<Vec<u8>> {
         match self.read_loose_raw(object_id) {
-            Err(e) if e.kind() == ErrorKind::NotFound => crate::pack::read(&self.root, object_id),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                crate::pack::read(&self.root, object_id, &self.midx)
+            }
             result => result,
         }
     }
