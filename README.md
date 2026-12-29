@@ -223,7 +223,7 @@ Use a separate disposable repository for each [lab](docs/internals.md). Start wi
 | Can two edit scripts describe the same change? | [Diff](docs/status-diff.md): `diff --algorithm patience`, `diff -M` |
 | Which edits can be combined without guessing? | [Conflict stages](docs/staging.md#inspect-a-line-merge): `merge-base --all`, `merge --lines`, `ls-files --stage`, `resolve` |
 | What moves when two branches point to the same commit? | [Refs](docs/history.md): `reflog`, `pack-refs`, [annotated tags](docs/branches.md) |
-| Can the same ID name loose bytes and a delta? | [Objects](docs/objects.md): `pack`, `check --full` |
+| Can the same ID name loose bytes and a delta? | [Objects](docs/objects.md): `pack`, [read a pack report](docs/internals-pack.md#read-a-pack-report) with `verify-pack -v`, `check --full` |
 | Why might an unreferenced blob still matter? | [Reachability](docs/check.md): compare `check --full` with the read-only `gc` preview |
 | Which tree comparisons can a history walk skip? | [History](docs/history.md): `log --path`, `commit-graph write --changed-paths`, `commit-graph verify` |
 | What changes when a patch gets a new parent? | [Replay](docs/commits.md#replay-a-change-onto-a-different-parent): `cherry-pick` and linear `rebase` on unpublished practice branches only |

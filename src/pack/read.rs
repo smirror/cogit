@@ -2,7 +2,7 @@ use super::index::Row;
 use super::{byte, charge, crc, delta, digest, invalid, kind_name, ObjectId};
 use flate2::{Decompress, FlushDecompress, Status};
 use sha1::{Digest, Sha1};
-use std::io;
+use std::io::{self, Write};
 
 const MAX_DEPTH: usize = 64;
 
@@ -15,9 +15,17 @@ struct Entry {
     base: Option<usize>,
 }
 
+struct Resolved {
+    kind: &'static str,
+    depth: usize,
+    body: Vec<u8>,
+}
+
 pub(super) struct Pack {
     pub(super) data: Vec<u8>,
     entries: Vec<Entry>,
+    // The index is ID-sorted, but verify-pack describes the physical stream.
+    order: Vec<usize>,
 }
 
 // The next indexed offset (or trailer) gives an exact compressed length.
@@ -137,7 +145,11 @@ impl Pack {
                 base,
             });
         }
-        Ok(Self { data, entries })
+        Ok(Self {
+            data,
+            entries,
+            order,
+        })
     }
 
     pub fn ids(&self) -> impl Iterator<Item = ObjectId> + '_ {
@@ -145,17 +157,58 @@ impl Pack {
     }
 
     pub fn verify(&self, budget: &mut usize) -> io::Result<()> {
-        for id in self.ids() {
-            self.read(&id, budget)?;
+        for i in 0..self.entries.len() {
+            self.resolve(i, budget)?;
+        }
+        Ok(())
+    }
+
+    /// This is a verification pass, not a dump of untrusted index rows.
+    pub fn report(&self, budget: &mut usize, out: &mut Vec<u8>) -> io::Result<()> {
+        let mut counts = [0usize; MAX_DEPTH + 1];
+        for &i in &self.order {
+            let e = &self.entries[i];
+            let object = self.resolve(i, budget)?;
+            counts[object.depth] += 1;
+            // Git prints the inflated *program* length for a delta. The span
+            // on disk includes its entry header and base locator as well.
+            write!(
+                out,
+                "{} {:<6} {} {} {}",
+                e.row.id,
+                object.kind,
+                e.size,
+                e.end - e.row.offset,
+                e.row.offset
+            )?;
+            if let Some(base) = e.base {
+                write!(out, " {} {}", object.depth, self.entries[base].row.id)?;
+            }
+            writeln!(out)?;
+        }
+        for (depth, n) in counts.into_iter().enumerate().filter(|(_, n)| *n != 0) {
+            if depth == 0 {
+                write!(out, "non delta: ")?;
+            } else {
+                write!(out, "chain length = {depth}: ")?;
+            }
+            writeln!(out, "{n} object{}", if n == 1 { "" } else { "s" })?;
         }
         Ok(())
     }
 
     pub fn read(&self, id: &ObjectId, budget: &mut usize) -> io::Result<Vec<u8>> {
-        let mut i = self
+        let i = self
             .entries
             .binary_search_by_key(id, |e| e.row.id)
             .map_err(|_| invalid("ID not present in pack index"))?;
+        let object = self.resolve(i, budget)?;
+        let mut raw = format!("{} {}\0", object.kind, object.body.len()).into_bytes();
+        raw.extend_from_slice(&object.body);
+        Ok(raw)
+    }
+
+    fn resolve(&self, mut i: usize, budget: &mut usize) -> io::Result<Resolved> {
         // Resolve the chain before inflating. Keep only one materialized base
         // and one instruction stream, regardless of the depth or base order.
         let mut chain = Vec::new();
@@ -166,6 +219,7 @@ impl Pack {
             chain.push(i);
             i = base;
         }
+        let depth = chain.len();
         let kind = kind_name(self.entries[i].kind);
         let mut body = Vec::new();
         loop {
@@ -186,10 +240,7 @@ impl Pack {
                 return Err(invalid("packed object does not match its indexed ID"));
             }
             let Some(next) = chain.pop() else {
-                let mut raw = Vec::with_capacity(header.len() + body.len());
-                raw.extend_from_slice(header.as_bytes());
-                raw.extend_from_slice(&body);
-                return Ok(raw);
+                return Ok(Resolved { kind, depth, body });
             };
             i = next;
         }

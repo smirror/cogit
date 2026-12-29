@@ -72,10 +72,16 @@ def lab(binary, home):
         (idx,) = (work / ".cogit/objects/pack").glob("*.idx")
         sizes[case] = idx.stat().st_size + idx.with_suffix(".pack").stat().st_size
         listing = subprocess.check_output([*git, "verify-pack", "-v", idx], cwd=work, env=env)
+        actual = subprocess.check_output([binary, "verify-pack", "-v", idx], cwd=work, env=env)
+        assert actual == listing, f"verify-pack differs for {case} pack"
+        rows = [line.split() for line in actual.splitlines() if line.split()[0].decode() in versions]
+        assert len(rows) == len(versions)
+        assert sum(int(row[3]) for row in rows) + 12 + 20 == idx.with_suffix(".pack").stat().st_size
         deltas = {line.split()[0] for line in listing.decode().splitlines()
                   if len(line.split()) == 7 and line.split()[1] == "blob"}
         candidates.intersection_update(deltas)
-        print(json.dumps({"case": case, "delta_count": len(deltas)}))
+        print(json.dumps({"case": case, "delta_count": len(deltas), "verified_rows": len(rows),
+                          "max_depth": max((int(row[5]) for row in rows if len(row) == 7), default=0)}))
     oid = min(candidates)
     print(json.dumps({"bytes": sizes, "loose_read_bytes": files[oid].stat().st_size, "id": oid}))
     samples = {case: [] for case in cases}
