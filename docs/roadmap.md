@@ -13,8 +13,9 @@
 - **0.7 — edit a private series.** [Interactive rebase](internals-interactive.md) reorders, combines and splits local changes while keeping the original checkout until publication.
 - **0.8 — retain movements deliberately.** Use [numeric selectors and explicit expiry](internals-expiry.md) to distinguish reflog positions, reachability and undo history.
 - **0.9 — update the history index in layers.** [Split commit graphs](internals-graph.md#append-a-layer) reuse previous layers and compare incremental writes with consolidation.
+- **0.10 — find objects across packs.** [Multi-pack indexing](internals-midx.md) maps each unique object ID to a verified location and tests stale hints and repacking.
 
-Next topics, in order: multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
+Next topics: reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
 
 ## Feature releases
 

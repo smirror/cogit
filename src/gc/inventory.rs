@@ -51,6 +51,9 @@ fn supported(path: &str, dir: bool) -> bool {
     if let Some(name) = path.strip_prefix("objects/info/commit-graphs/") {
         return name == "commit-graph-chain" || layer_id(path).is_some();
     }
+    if path == "objects/pack/multi-pack-index" {
+        return true;
+    }
     if let Some(rest) = path.strip_prefix("objects/pack/pack-") {
         return matches!(rest.split_once('.'), Some((id, "idx" | "pack")) if hex(id, 40));
     }

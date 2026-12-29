@@ -202,6 +202,9 @@ enum Command {
     },
     /// Pack local objects without deleting loose objects or older packs.
     Pack,
+    /// Build or verify the optional index across local packs.
+    #[command(subcommand)]
+    MultiPackIndex(MultiPackAction),
     /// Verify a local pack pair, or all pairs when no path is given.
     VerifyPack {
         /// Show physical offsets, entry sizes, delta bases and chain lengths.
@@ -418,6 +421,14 @@ fn cutoff(raw: &str) -> Result<u64, &'static str> {
         .ok_or("expected nonnegative Unix seconds")
 }
 
+#[derive(Subcommand)]
+enum MultiPackAction {
+    /// Rebuild from all local pack pairs.
+    Write,
+    /// Verify all objects and compare their locations with the index.
+    Verify,
+}
+
 #[derive(Args)]
 struct CatFileArgs {
     #[command(flatten)]
@@ -608,6 +619,14 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             Ok(b"Restored tracked changes. Run 'cogit status' to review them.\n".to_vec())
         }
         Command::Pack => cogit::pack::run(&Repository::discover(".")?),
+        Command::MultiPackIndex(action) => {
+            let repo = Repository::discover(".")?;
+            let count = match action {
+                MultiPackAction::Write => cogit::pack::midx::write(&repo)?,
+                MultiPackAction::Verify => cogit::pack::midx::verify(&repo)?,
+            };
+            Ok(format!("multi-pack-index: {count} objects\n").into_bytes())
+        }
         Command::VerifyPack { verbose, index } => {
             cogit::pack::verify_pack(&Repository::discover(".")?, index.as_deref(), verbose)
         }

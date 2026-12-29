@@ -72,12 +72,16 @@ impl Staged {
         let pair = if keep.is_empty() {
             None
         } else {
-            Some(format!("objects/pack/pack-{}.", pack::repack(&repo, keep)?))
+            Some(format!(
+                "objects/pack/pack-{}.",
+                pack::write_pair(&repo, keep, false)?
+            ))
         };
         for (name, stamp) in before.iter().rev() {
             if !name.starts_with("objects/")
                 || name.starts_with("objects/info")
                 || name == "objects/pack"
+                || name == "objects/pack/multi-pack-index"
                 || pair.as_ref().is_some_and(|p| name.starts_with(p))
             {
                 continue;
@@ -87,6 +91,10 @@ impl Staged {
             } else {
                 fs::remove_file(dir.join(name))?;
             }
+        }
+        if before.contains_key("objects/pack/multi-pack-index") {
+            pack::midx::write(&repo)?;
+            pack::midx::verify(&repo)?;
         }
         let sealed = inventory(&repo, None)?;
         if !pack::loose_ids(&repo)?.is_empty() || pack::packed_ids(&repo)? != *keep {
