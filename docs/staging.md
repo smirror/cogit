@@ -27,6 +27,9 @@ The first listing is empty. Both later listings show `100644`, the blob ID for `
 | `cogit pick -A` / `cogit unpick -A` | Apply across the whole repository, even from a subdirectory. Explicit paths narrow the scope. |
 | `cogit rm note` | Remove an unchanged tracked file and stage its deletion. Refuse staged or unstaged edits. |
 | `cogit ls-files -s -z` | List mode, ID, stage, and raw name with NUL record terminators. |
+| `cogit ls-files -u` | Show only unresolved paths and their stages. |
+| `cogit ls-files -t` | Label cached (`H`), skipped (`S`) and unmerged (`M`) paths. |
+| `cogit ls-files --debug` | Show stored timestamps, device, inode, owner, size and flags without refreshing them. |
 
 Before the first save, `unpick` simply removes the chosen entries from the index. For a picked deletion, `unpick` restores the index entry, **not** the file. If you edited a file after picking it, unpicking keeps the newest file on disk but drops the intermediate version from the index. Review `cogit diff --staged` first.
 
@@ -40,9 +43,9 @@ Nested ignore files, negation, escaping, general glob patterns, and global Git e
 
 ## On disk
 
-The v2/v3 index has a `DIRC` signature, version and entry count, sorted entries, extensions, and a SHA-1 checksum. Integers are big-endian. Each entry includes a NUL-terminated path and padding to an eight-byte boundary. Updates take `index.lock`, check the old state, sync the new file and rename it into place.
+The v2–v4 index has a `DIRC` signature, version and entry count, sorted entries, extensions, and a SHA-1 checksum. Fixed-width integers are big-endian. Versions 2 and 3 store a NUL-terminated path and pad the entry to a multiple of eight bytes. [Version 4](internals-index.md#how-does-index-v4-compress-paths) reuses the previous name's prefix and drops padding. Inspect the version with `cogit update-index --show-index-version` (0 means absent), or convert with `cogit update-index --index-version=4`. For padded output, `--index-version=2` and `--index-version=3` both choose version 3 only when extended flags require it. Updates take `index.lock`, check the old state, sync the new file and rename it into place.
 
-Stage 0 holds the selected version. An unresolved path can instead have stages 1 (base), 2 (ours) and 3 (theirs); a missing side has no entry. Inspect these with `cogit ls-files --stage`. `write-tree` refuses unresolved entries rather than choosing a side. Newly tracked files use the v3 intent-to-add flag and the empty blob ID; `write-tree` omits them. Unknown mandatory extensions are errors. Unrecognized optional extensions can be lost on rewrite.
+Stage 0 holds the selected version. An unresolved path can instead have stages 1 (base), 2 (ours) and 3 (theirs); a missing side has no entry. Inspect these with `cogit ls-files --stage`. `write-tree` refuses unresolved entries rather than choosing a side. Newly tracked files use the v3/v4 intent-to-add flag and the empty blob ID; `write-tree` omits them. Unknown mandatory extensions are errors. Unrecognized optional extensions can be lost on rewrite.
 
 ## Inspect a line merge
 

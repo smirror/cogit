@@ -1,6 +1,6 @@
-//! Git index v2/v3. Separate physical records (stat, flags, stages) from the
+//! Git index v2/v3/v4. Separate physical records (stat, flags, stages) from the
 //! logical stage-zero map used in commits and old operation journals.
-use crate::object::tree::{quote_name, Mode};
+use crate::object::tree::Mode;
 use crate::object::ObjectId;
 use crate::repository::Repository;
 use sha1::{Digest, Sha1};
@@ -10,9 +10,12 @@ use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 
 mod cache;
+mod list;
+mod names;
 pub mod sparse;
 mod split;
 pub use cache::{refresh, scan, write_tree, ScanStats, TreeStats};
+pub use list::{list_stages, listing, ListFiles};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tracked {
@@ -35,6 +38,20 @@ struct Record {
     stage: u8,
 }
 impl Record {
+    fn flags(&self) -> (u16, u16) {
+        let extra = if self.skip {
+            SKIP
+        } else if self.file.intent {
+            INTENT_TO_ADD
+        } else {
+            0
+        };
+        let flags = self.path.len().min(0xfff) as u16
+            | (u16::from(self.stage) << 12)
+            | if extra == 0 { 0 } else { EXTENDED };
+        (flags, extra)
+    }
+
     fn new(path: &[u8], file: Tracked, stage: u8) -> Self {
         let mut stat = [0; 40];
         stat[24..28].copy_from_slice(&mode_bits(file.mode).to_be_bytes());
@@ -57,6 +74,8 @@ fn mode_bits(mode: Mode) -> u32 {
 
 #[derive(Default)]
 struct Parsed {
+    version: u32,
+    unknown_extension: bool,
     records: Vec<Record>,
     link: Option<Vec<u8>>,
     tree: Option<Vec<u8>>,
@@ -135,15 +154,19 @@ fn number(bytes: &[u8]) -> u32 {
 // Split indexes may start with nameless replacements. Validate path order
 // only after resolving their names against the shared base.
 fn parse(bytes: &[u8]) -> io::Result<Parsed> {
-    if bytes.len() < 32 || &bytes[..4] != b"DIRC" || !matches!(number(&bytes[4..]), 2 | 3) {
-        return Err(invalid("expected a Git index v2 or v3 header"));
+    if bytes.len() < 32 || &bytes[..4] != b"DIRC" || !matches!(number(&bytes[4..]), 2..=4) {
+        return Err(invalid("expected a Git index v2, v3 or v4 header"));
     }
     let version = number(&bytes[4..]);
     let (data, checksum) = bytes.split_at(bytes.len() - 20);
     if &Sha1::digest(data)[..] != checksum {
         return Err(invalid("index checksum mismatch"));
     }
-    let mut parsed = Parsed::default();
+    let mut parsed = Parsed {
+        version,
+        ..Parsed::default()
+    };
+    let mut names = names::Names::new(version);
     let mut rest = &data[12..];
     for _ in 0..number(&data[8..]) {
         if rest.len() < 64 {
@@ -163,24 +186,15 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
             0
         };
         if flags & 0x8000 != 0
-            || (extended && (version != 3 || !matches!(extra, INTENT_TO_ADD | SKIP)))
+            || (extended && (version == 2 || !matches!(extra, INTENT_TO_ADD | SKIP)))
         {
             return Err(invalid("unsupported index flags"));
         }
         let offset = if extended { 64 } else { 62 };
-        let len = rest[offset..]
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or_else(|| invalid("unterminated index path"))?;
-        let size = (offset + len + 1).next_multiple_of(8);
-        if len.min(0xfff) != usize::from(flags & 0x0fff)
-            || size > rest.len()
-            || rest[offset + len..size].iter().any(|&b| b != 0)
-        {
-            return Err(invalid("bad index path length or padding"));
-        }
+        let previous = parsed.records.last().map_or(&[][..], |r| r.path.as_slice());
+        let (path, size) = names.read(rest, offset, flags, previous)?;
         parsed.records.push(Record {
-            path: rest[offset..offset + len].to_vec(),
+            path,
             stat: rest[..40].try_into().unwrap(),
             file: Tracked {
                 mode,
@@ -206,7 +220,7 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
             b"TREE" if parsed.tree.is_none() => parsed.tree = Some(payload.to_vec()),
             b"link" if parsed.link.is_none() => parsed.link = Some(payload.to_vec()),
             b"TREE" => return Err(invalid("duplicate TREE extension")),
-            _ if rest[0].is_ascii_uppercase() => (),
+            _ if rest[0].is_ascii_uppercase() => parsed.unknown_extension = true,
             _ => return Err(invalid("unknown mandatory index extension")),
         }
         rest = &rest[end..];
@@ -220,8 +234,15 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
     Ok(parsed)
 }
 
-fn encode_records(records: &[Record], extensions: &[(&[u8; 4], &[u8])]) -> io::Result<Vec<u8>> {
-    let version: u32 = if records.iter().any(|r| r.file.intent || r.skip) {
+fn encode_records(
+    records: &[Record],
+    extensions: &[(&[u8; 4], &[u8])],
+    requested: u32,
+) -> io::Result<Vec<u8>> {
+    // Git chooses between 2 and 3 according to the actual extended flags.
+    let version: u32 = if requested == 4 {
+        4
+    } else if records.iter().any(|r| r.file.intent || r.skip) {
         3
     } else {
         2
@@ -230,27 +251,20 @@ fn encode_records(records: &[Record], extensions: &[(&[u8; 4], &[u8])]) -> io::R
     out.extend(version.to_be_bytes());
     let count = u32::try_from(records.len()).map_err(|_| invalid("index too large"))?;
     out.extend(count.to_be_bytes());
+    let mut names = names::Names::new(version);
+    let mut previous: &[u8] = &[];
     for record in records {
         let start = out.len();
         out.extend(record.stat);
         out[start + 24..start + 28].copy_from_slice(&mode_bits(record.file.mode).to_be_bytes());
         out.extend(record.file.id.as_bytes());
-        let extra = if record.skip {
-            SKIP
-        } else if record.file.intent {
-            INTENT_TO_ADD
-        } else {
-            0
-        };
-        let flags = record.path.len().min(0xfff) as u16
-            | (u16::from(record.stage) << 12)
-            | if extra == 0 { 0 } else { EXTENDED };
+        let (flags, extra) = record.flags();
         out.extend(flags.to_be_bytes());
         if extra != 0 {
             out.extend(extra.to_be_bytes());
         }
-        out.extend(&record.path);
-        out.resize(start + (out.len() - start + 1).next_multiple_of(8), 0);
+        names.write(&mut out, start, &record.path, previous)?;
+        previous = &record.path;
     }
     for (name, data) in extensions {
         out.extend(*name);
@@ -287,11 +301,13 @@ pub fn encode(entries: &Snapshot) -> io::Result<Vec<u8>> {
         .iter()
         .map(|(p, f)| Record::new(p, *f, 0))
         .collect::<Vec<_>>();
-    encode_records(&records, &[])
+    encode_records(&records, &[], 2)
 }
 
 #[derive(Default)]
 struct Loaded {
+    version: u32,
+    unknown_extension: bool,
     records: Vec<Record>,
     tree: Option<Vec<u8>>,
     base: Option<ObjectId>,
@@ -311,7 +327,18 @@ impl Loaded {
         let stamp = file.metadata()?.modified().ok();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut bytes)?;
-        let p = parse(&bytes)?;
+        Self::from_bytes(repo, &bytes, stamp, false)
+    }
+    fn from_bytes(
+        repo: &Repository,
+        bytes: &[u8],
+        stamp: Option<std::time::SystemTime>,
+        shared: bool,
+    ) -> io::Result<Self> {
+        let p = parse(bytes)?;
+        if shared && p.link.is_some() {
+            return Err(invalid("nested shared index"));
+        }
         let checksum = Some(ObjectId::from_bytes(
             bytes[bytes.len() - 20..].try_into().unwrap(),
         ));
@@ -323,6 +350,8 @@ impl Loaded {
         };
         validate_records(&records)?;
         Ok(Self {
+            version: p.version,
+            unknown_extension: p.unknown_extension,
             records,
             base,
             stamp,
@@ -340,14 +369,48 @@ impl Loaded {
     }
     fn serialise(&self, repo: &Repository) -> io::Result<Vec<u8>> {
         if self.base.is_some() {
-            return split::encode_split(repo, &self.records, self.base);
+            return split::encode_split(repo, &self.records, self.base, self.version);
         }
         match &self.tree {
-            Some(t) => encode_records(&self.records, &[(b"TREE", t)]),
-            None => encode_records(&self.records, &[]),
+            Some(t) => encode_records(&self.records, &[(b"TREE", t)], self.version),
+            None => encode_records(&self.records, &[], self.version),
         }
     }
 }
+/// The collector must use the real entry decoder to locate extensions. An
+/// optional extension can name additional roots (e.g. Git's resolve-undo).
+pub(crate) fn for_collection(
+    repo: &Repository,
+    bytes: &[u8],
+    shared: bool,
+) -> io::Result<(Stages, Option<Vec<u8>>)> {
+    let state = Loaded::from_bytes(repo, bytes, None, shared)?;
+    if state.unknown_extension {
+        return Err(invalid("unsupported index extension during GC"));
+    }
+    Ok((stages(state.records), state.tree))
+}
+
+pub fn version(repo: &Repository) -> io::Result<u32> {
+    Ok(Loaded::load(repo)?.version)
+}
+
+pub fn set_version(repo: &Repository, version: u32) -> io::Result<()> {
+    if !(2..=4).contains(&version) {
+        return Err(invalid("unsupported index version"));
+    }
+    let _guard = crate::workspace::guard(repo, false)?;
+    let lock = IndexLock::acquire(repo)?;
+    let mut state = Loaded::load(repo)?;
+    check_present(repo, &state)?;
+    if state.unknown_extension {
+        return Err(invalid("refusing to discard an unknown index extension"));
+    }
+    state.version = version;
+    let bytes = state.serialise(repo)?;
+    lock.commit(state.checksum, &bytes)
+}
+
 pub fn read(repo: &Repository) -> io::Result<Snapshot> {
     logical(Loaded::load(repo)?.records)
 }
@@ -399,29 +462,6 @@ pub fn replace_stages(repo: &Repository, expected: &Stages, next: &Stages) -> io
     validate_records(&state.records)?;
     state.tree = None;
     lock.commit(state.checksum, &state.serialise(repo)?)
-}
-pub fn list_stages(entries: &Stages, stage: bool, nul: bool) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    for ((path, n), file) in entries {
-        if stage {
-            write!(out, "{} {} {n}\t", file.mode.raw(), file.id)?;
-        }
-        if nul {
-            out.extend(path);
-            out.push(0);
-        } else {
-            quote_name(&mut out, path)?;
-            out.push(b'\n');
-        }
-    }
-    Ok(out)
-}
-pub fn listing(entries: &Snapshot, stage: bool, nul: bool) -> io::Result<Vec<u8>> {
-    list_stages(
-        &entries.iter().map(|(p, f)| ((p.clone(), 0), *f)).collect(),
-        stage,
-        nul,
-    )
 }
 
 pub struct IndexLock<'a> {
@@ -506,9 +546,9 @@ pub fn set_split(repo: &Repository, enabled: bool) -> io::Result<()> {
         return Err(invalid("unmerged index"));
     }
     let bytes = if enabled {
-        split::encode_split(repo, &state.records, None)?
+        split::encode_split(repo, &state.records, None, state.version)?
     } else {
-        encode_records(&state.records, &[])?
+        encode_records(&state.records, &[], state.version)?
     };
     lock.commit(state.checksum, &bytes)
 }

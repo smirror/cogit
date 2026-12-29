@@ -30,6 +30,7 @@ g() { git --git-dir=.cogit --work-tree=. "$@"; }
 test "$(cogit merge-base main topic)" = "$(g merge-base main topic)"
 if cogit merge --lines topic; then exit 1; fi
 cogit ls-files --stage
+test "$(cogit ls-files -u)" = "$(g ls-files -u)"
 test "$(g ls-files -u | wc -l)" -eq 3
 printf 'both\nmiddle\nend\n' >answer
 cogit resolve story --file answer

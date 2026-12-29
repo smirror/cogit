@@ -295,8 +295,14 @@ enum Command {
         stats: bool,
     },
     /// Refresh verified stat data or change the physical index layout.
-    #[command(group(clap::ArgGroup::new("action").required(true).args(["refresh", "split_index", "no_split_index", "stats"])))]
+    #[command(group(clap::ArgGroup::new("action").required(true).args(["refresh", "split_index", "no_split_index", "stats", "index_version", "show_index_version"])))]
     UpdateIndex {
+        /// Use padded paths (2/3) or compress common prefixes (4).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(2..=4))]
+        index_version: Option<u32>,
+        /// Print the on-disk version, or zero if no index exists.
+        #[arg(long)]
+        show_index_version: bool,
         #[arg(long)]
         refresh: bool,
         #[arg(long)]
@@ -308,14 +314,7 @@ enum Command {
         stats: bool,
     },
     /// Inspect paths in the staging area (index).
-    LsFiles {
-        /// Include mode, object ID and stage.
-        #[arg(short = 's', long)]
-        stage: bool,
-        /// Print raw paths separated by NUL.
-        #[arg(short = 'z')]
-        nul: bool,
-    },
+    LsFiles(cogit::index::ListFiles),
     /// Print the Git blob ID of a file, optionally storing it.
     #[command(visible_alias = "hash")]
     HashObject {
@@ -595,10 +594,15 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         Command::UpdateIndex {
             refresh,
             split_index,
+            index_version,
+            show_index_version,
             stats,
             ..
         } => {
             let repo = Repository::discover(".")?;
+            if show_index_version {
+                return Ok(format!("{}\n", cogit::index::version(&repo)?).into_bytes());
+            }
             if stats {
                 let (_, counts) = cogit::index::scan(
                     &repo,
@@ -611,17 +615,16 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
                 )
                 .into_bytes());
             }
-            if refresh {
+            if let Some(version) = index_version {
+                cogit::index::set_version(&repo, version)?;
+            } else if refresh {
                 cogit::index::refresh(&repo)?;
             } else {
                 cogit::index::set_split(&repo, split_index)?;
             }
             Ok(Vec::new())
         }
-        Command::LsFiles { stage, nul } => {
-            let entries = cogit::index::read_stages(&Repository::discover(".")?)?;
-            cogit::index::list_stages(&entries, stage, nul)
-        }
+        Command::LsFiles(options) => options.run(&Repository::discover(".")?),
         Command::Log {
             revision,
             oneline,

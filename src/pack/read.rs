@@ -60,18 +60,7 @@ fn inflate(input: &[u8], size: usize) -> io::Result<Vec<u8>> {
 }
 
 fn distance(input: &mut &[u8], offset: usize) -> io::Result<usize> {
-    let mut b = byte(input)?;
-    let mut n = (b & 127) as usize;
-    while b >= 128 {
-        b = byte(input)?;
-        n = (n + 1)
-            .checked_mul(128)
-            .ok_or_else(|| invalid("pack distance overflow"))?
-            + (b & 127) as usize;
-        if n > offset {
-            return Err(invalid("delta points before pack"));
-        }
-    }
+    let n = crate::offset::read(input)?;
     if n == 0 || n > offset {
         return Err(invalid("invalid offset delta distance"));
     }

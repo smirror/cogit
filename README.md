@@ -239,7 +239,7 @@ This checkout implements a subset of Git's storage formats and workflows, not a 
 | Objects | SHA-1 blobs, trees, commits and annotated tags; loose or [self-contained v2 packs](docs/objects.md); up to 128 MiB per body | SHA-256, thin packs, network protocols, automatic maintenance |
 | Names | Loose and packed refs, lightweight and annotated commit tags, reflogs, symbolic/unborn/detached HEAD | Reftable, signing, reflog selectors and expiry |
 | History | Multiple parents, minute offsets, multiline messages, [single-file commit-graph](docs/history.md) | Split commit-graphs, extra commit headers such as signatures, non-UTF-8 headers, NUL in messages |
-| Index | v2/v3, intent-to-add, skip-worktree, conflict stages, cache-tree, split index; [limited ignore rules](docs/staging.md#ignore-rules) | v4, sparse directory entries, assume-unchanged, unknown mandatory extensions |
+| Index | v2/v3, [v4 path compression](docs/internals-index.md#how-does-index-v4-compress-paths), intent-to-add, skip-worktree, conflict stages, cache-tree, split index; [limited ignore rules](docs/staging.md#ignore-rules) | sparse directory entries, assume-unchanged, unknown mandatory extensions |
 | Merge | Fast-forward, independent paths, opt-in text merge from one best common ancestor | Rename-aware merging, combining multiple best bases, unrelated histories |
 | Replay | Single non-merge cherry-pick, linear local rebase | Replaying merges, interactive rebase |
 

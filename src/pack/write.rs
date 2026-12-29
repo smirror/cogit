@@ -18,14 +18,7 @@ fn entry(kind: u8, body: &[u8], distance: usize) -> io::Result<Vec<u8>> {
         delta::put_size(&mut bytes, body.len() >> 4);
     }
     if distance != 0 {
-        let start = bytes.len();
-        let mut n = distance;
-        bytes.push(n as u8 & 127);
-        while n >= 128 {
-            n = (n >> 7) - 1;
-            bytes.push(n as u8 | 128);
-        }
-        bytes[start..].reverse();
+        crate::offset::write(&mut bytes, distance);
     }
     let mut encoder = ZlibEncoder::new(bytes, Compression::default());
     encoder.write_all(body)?;
