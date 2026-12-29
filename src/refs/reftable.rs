@@ -1,6 +1,7 @@
 //! One logical snapshot for a symbolic chain; one immutable table for all
 //! changed refs and their reflogs. Full compaction alone may drop tombstones.
 mod codec;
+pub(crate) mod convert;
 mod stack;
 
 use super::*;
@@ -94,12 +95,11 @@ impl Records {
         name: &'a str,
     ) -> impl DoubleEndedIterator<Item = (Reverse<u64>, &'a Log)> + 'a {
         self.logs
-            .iter()
-            .filter_map(move |((key, sequence), value)| {
+            .range((name.to_owned(), Reverse(u64::MAX))..=(name.to_owned(), Reverse(0)))
+            .filter_map(|((_, sequence), value)| {
                 let log = value.as_ref()?;
                 // All-zero pairs are Git's empty-log markers, not movements.
-                (key == name && (!log.old.is_zero() || !log.new.is_zero()))
-                    .then_some((*sequence, log))
+                (!log.old.is_zero() || !log.new.is_zero()).then_some((*sequence, log))
             })
     }
 

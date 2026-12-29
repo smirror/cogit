@@ -133,6 +133,15 @@ impl Maintenance {
         })
     }
 
+    /// Conversion must retain even objects GC would consider disposable.
+    pub(crate) fn all_ids(&self) -> BTreeSet<ObjectId> {
+        self.plan.keep.union(&self.plan.garbage).copied().collect()
+    }
+
+    pub(crate) fn paths(&self) -> BTreeSet<String> {
+        self.before.keys().cloned().collect()
+    }
+
     pub(crate) fn recheck(
         &self,
         repo: &Repository,

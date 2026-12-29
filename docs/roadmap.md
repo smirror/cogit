@@ -21,15 +21,17 @@
 
 - **0.14 — expire reftable movements.** [Expiry](internals-reftable.md#expire-a-log-without-moving-its-tip) shares the files policy and publishes one table of deletion records.
 
+- **0.15 — change the hash by copying.** [Conversion](internals-convert.md) rebuilds objects in dependency order and translates the operation history into a separate repository.
+
 ## Choose a practice repository
 
 | Choice at initialization | What to compare | Boundary |
 | --- | --- | --- |
 | Default: SHA-1 and files | Original loose and packed names, ledger, save and undo; [paired save results](save-cost.md#medium-repositories-the-030-comparison) | Existing repositories keep their format; previous versions need not understand newer optional indexes. |
-| `--object-format=sha256` | 64 instead of 40 hex digits, 48 instead of 36 bytes per graph commit row | Both hashes support files, split and sparse indexes, packs, MIDX and commit graphs. No cross-format object translation. |
+| `--object-format=sha256` | 64 instead of 40 hex digits, 48 instead of 36 bytes per graph commit row | Both hashes support files, split and sparse indexes, packs, MIDX and commit graphs. `convert` writes the other format to a new directory, never in place. |
 | `--ref-format=reftable` with either hash | One manifest rather than separate names and logs; [Git interoperability and compaction](internals-reftable.md) | GC and time-based expiry require an idle, fully accounted stack. |
 
-Use `git --git-dir=.cogit rev-parse --show-object-format` and `git --git-dir=.cogit rev-parse --show-ref-format` with recent Git. `init` cannot change either choice. To try another layout, start a new practice repository. Before upgrades stop all writers and back up the worktree and **all** of `.cogit`, including operation records, shelves, shared indexes and optional metadata. Verify a separate restored copy with the matching CLI and `check --full`. Git's `fsck` is a useful comparison, but Git does not protect cogit-only undo roots. Never run Git pruning as a migration step. Follow [recovery](recovery.md) after an interrupted operation.
+Use `git --git-dir=.cogit rev-parse --show-object-format` and `git --git-dir=.cogit rev-parse --show-ref-format` with recent Git. `init` cannot change either choice. To try another reference backend, start a new practice repository. To keep history while switching hashes, use [a verified copy](internals-convert.md). Before upgrades stop all writers and back up the worktree and **all** of `.cogit`, including operation records, shelves, shared indexes and optional metadata. Verify a separate restored copy with the matching CLI and `check --full`. Git's `fsck` is a useful comparison, but Git does not protect cogit-only undo roots. Never run Git pruning as a migration step. Follow [recovery](recovery.md) after an interrupted operation.
 
 Maintenance priorities are reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. There is no scheduled publication or automatic migration.
 

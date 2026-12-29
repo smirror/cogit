@@ -1,5 +1,6 @@
 //! Git files and reftable backends. Every ref path is relative to a validated repository;
 //! never let a symbolic ref or a filesystem symlink escape that directory.
+pub(crate) mod convert;
 mod packed;
 mod reflog;
 pub(crate) mod reftable;

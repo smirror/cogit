@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0 — 2026-12-29
+
+### Convert a clean repository to the other object format
+
+- `convert --object-format=sha256 ../wide` or `convert --object-format=sha1 ../legacy` writes a verified copy into a new directory, without replacing the original. Both reference backends retain their logical names, reflogs, backups and local operation history.
+- Conversion includes unreachable objects and writes loose objects and a standalone index. Allow extra space and keep the copy private. Untracked files and local settings stay in the original. Signed objects, unsupported metadata, incomplete operations, notes and replacement refs are refused.
+
 ## 0.14.0 — 2026-12-29
 
 ### Expire reftable reflog records
