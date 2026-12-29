@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 — 2026-12-29
+
+### Edit an unpublished local series
+
+- Print `rebase --plan BASE`, reorder the full IDs and use `pick`, `fixup` or `edit`. Start with `rebase BASE --todo FILE --unpublished`. No shell or editor is launched.
+- Split an edit into commits by whole paths with `--continue --split PATH... -m MESSAGE`, then finish with `--continue`. The original checkout remains visible until publication. A completed rewrite retains the original tip and is undoable as one operation.
+- Compare the rewritten commit IDs and index with Git in the interactive rebase lab. Merges, implicit drops and hunk-level splits are outside the supported scope.
+
+Back up the complete repository and finish or abort ongoing operations before upgrading. Do not downgrade with a paused interactive replay. Only rewrite unpublished history.
+
 ## 0.6.0 — 2026-12-29
 
 ### Trace saved lines with blame

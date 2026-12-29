@@ -94,6 +94,14 @@ impl<'a> Workspace<'a> {
         Self::open(repo, true)
     }
 
+    /// Forget private replay progress only while the original checkout and
+    /// branch are stable. This path never restores files or moves a ref.
+    pub fn discard_replay(self) -> io::Result<()> {
+        let _refs = LockedHead::acquire_recovery(self.repo, &self.head, None)?;
+        self.ensure_clean()?;
+        fs::remove_file(self.repo.git_dir().join("replay-state"))
+    }
+
     fn open(repo: &'a Repository, resuming: bool) -> io::Result<Self> {
         let guard = guard_inner(repo, false, resuming.then_some("replay-state"))?;
         Self::guarded(repo, guard)

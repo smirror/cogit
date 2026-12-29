@@ -11,7 +11,7 @@ Start with the [walkthrough](README.md#follow-the-file) if you want to see the b
 5. [Pack entries, deltas and lookup](internals-pack.md)
 6. [Reachability and garbage collection](internals-gc.md)
 7. [Topological order, commit graphs, generations and changed paths](internals-graph.md)
-8. [Cherry-pick and linear rebase](internals-replay.md)
+8. [Cherry-pick and linear rebase](internals-replay.md) → [interactive rebase](internals-interactive.md)
 
 The labs describe this **source checkout**. Use the matching version of the CLI. Build from the root with `cargo build --release --locked`. For snippets that start inside a repository, use a fresh empty worktree with an isolated HOME, `target/release` on PATH, a fixed author and committer, and run `cogit init` first. Use one repository per chapter, not one for the whole series. [The integration walkthrough](../tests/internals.rs) combines the formats in disposable fixtures.
 
@@ -30,7 +30,7 @@ At `69ab6f9a02a07d0f338637a06dd2157dd8dd89f1` the single-path writer already reu
 | 5 | Non-thin packs, offset/reference deltas and sorted indexes | `index-pack`, `verify-pack`, `cat-file` | Invalid bounds and chains; storage vs lookup cost |
 | 6 | Mark, repack and reclaim only proven garbage | `fsck`, `count-objects` | Git cannot see cogit-only roots; count retained and reclaimed bytes |
 | 7 | Topological ordering, commit-graph generations and changed-path Bloom filters | `commit-graph verify`, `rev-list` | False positives vs missed history; compare with exhaustive traversal |
-| 8 | Replay a patch, then a linear series, onto different parents | `cherry-pick`, `rebase`, `cat-file` | Conflicts and interruption, old and new IDs, work per commit |
+| 8 | Replay a patch, then reorder, combine and split a private series | `cherry-pick`, `rebase`, `cat-file` | Conflicts and interruption, old and new IDs, work per commit |
 
 Use separate disposable repositories and an isolated HOME. Keep the parent, dates, identity and message fixed for byte comparisons. Compare legal order constraints rather than requiring identical tie breaking. For each example inspect both the happy path and the refusal path, including working bytes, modes, refs and index. Never try reclamation or history replacement in your source checkout. Derived data must be validated or ignored; unreadable authoritative data must stop a write.
 

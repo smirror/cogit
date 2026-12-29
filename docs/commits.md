@@ -37,7 +37,8 @@ The first blank line separates headers from the message. For new commits, names,
 In a separate [local lab](internals.md), start with a clean, fully populated checkout on an **unpublished local branch**. Back up the practice repository first. Unlike `commit-tree`, these commands can replace working files, the index and the branch tip.
 
 - `cogit cherry-pick <revision>` applies one non-merge commit's change to the current tip. This is not `pick`, which stages a file.
-- `cogit rebase <revision>` replays the current branch's linear series, oldest first, onto the named commit. It needs a common ancestor and does not replay merges or offer interactive editing.
+- `cogit rebase <revision>` replays the current branch's linear series, oldest first, onto the named commit. It needs a common ancestor and does not replay merges.
+- For [interactive editing](internals-interactive.md), write `cogit rebase --plan <revision>` to a new untracked file. Keep the header and all IDs. Reorder lines, use `fixup` to combine with the previous commit or `edit` to stop and split. Start with `cogit rebase <revision> --todo <file> --unpublished` only if nobody else relies on the old history. At an edit stop use `cogit rebase --continue --split <path> -m <message>` for a proper subset, then `cogit rebase --continue` for the remainder.
 
 Compare the original and replayed objects with `cogit cat -p <id>`. The [replay code](../src/cmd/replay.rs) uses the original parent as the base, the new parent as ours and the original commit as theirs. It preserves the author and message but records the new parent and committer. Changing a parent changes the ID even when the tree is identical.
 
