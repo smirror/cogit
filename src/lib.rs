@@ -1,4 +1,5 @@
 pub mod branch;
+pub mod convert;
 pub mod delta_diff;
 pub mod gc;
 pub mod graph;

@@ -15,7 +15,7 @@ cogit status
 
 The file reads `ref: refs/heads/main`. Git prints `refs/heads/main`. The name exists in HEAD, but there is no branch file or commit yet. Git calls this an **unborn branch**. An empty `status` means there are no changes to report.
 
-For a separate new repository, `cogit init --ref-format=reftable` stores names and logs in [immutable tables](internals-reftable.md). Use `cogit symbolic-ref HEAD` instead of reading the placeholder. There is no in-place migration. Both backends support [explicit reflog expiry](internals-expiry.md).
+For a separate new repository, `cogit init --ref-format=reftable` stores names and logs in [immutable tables](internals-reftable.md). Use `cogit symbolic-ref HEAD` instead of reading the placeholder. There is no in-place migration. To change object format while keeping the reference backend, [convert a clean repository to a new directory](internals-convert.md). Both backends support [explicit reflog expiry](internals-expiry.md).
 
 ## What gets created by default
 

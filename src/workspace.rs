@@ -13,6 +13,7 @@ use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 
 mod operations;
+pub(crate) use operations::convert::copy as copy_operations;
 use operations::Details;
 pub use operations::{context, replay, shelve, unshelve};
 

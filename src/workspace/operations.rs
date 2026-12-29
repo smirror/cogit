@@ -5,6 +5,7 @@ use super::*;
 use crate::refs::{loose_value, Transaction, Values};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod convert;
 #[path = "gc_roots.rs"]
 mod gc_roots;
 

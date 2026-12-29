@@ -12,7 +12,7 @@ Start with the [walkthrough](README.md#follow-the-file) if you want to see the b
 6. [Reachability and garbage collection](internals-gc.md)
 7. [Topological order, commit graphs, generations and changed paths](internals-graph.md)
 8. [Cherry-pick and linear rebase](internals-replay.md) → [interactive rebase](internals-interactive.md)
-9. [SHA-1 and SHA-256 across all storage layers](internals-hash.md)
+9. [SHA-1 and SHA-256 across all storage layers](internals-hash.md) → [convert a repository in either direction](internals-convert.md)
 
 The labs describe this **source checkout**. Use the matching version of the CLI. Build from the root with `cargo build --release --locked`. For snippets that start inside a repository, use a fresh empty worktree with an isolated HOME, `target/release` on PATH, a fixed author and committer, and run `cogit init` first. Use one repository per chapter, not one for the whole series. [The integration walkthrough](../tests/internals.rs) combines the formats in disposable fixtures.
 

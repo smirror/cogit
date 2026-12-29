@@ -60,6 +60,14 @@ enum Shell {
 enum Command {
     /// Print a completion script for Bash or Zsh; never edit shell files.
     Completions { shell: Shell },
+    /// Copy a clean repository to a new directory using the other object format.
+    /// Untracked files and local settings stay in the source.
+    Convert {
+        #[arg(long, value_enum)]
+        object_format: cogit::object::HashKind,
+        /// A nonexistent directory outside the source, under an existing parent.
+        destination: PathBuf,
+    },
     /// Initialize or repair .cogit in the current directory.
     Init {
         /// Select storage for a new repository (default: files). Never migrate.
@@ -479,6 +487,7 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
     // Outlive even the unlocked preparation phase of an explicit-path save.
     let _objects = match &command {
         Command::Init { .. }
+        | Command::Convert { .. }
         | Command::Config(_)
         | Command::Completions { .. }
         | Command::HashObject { write: false, .. }
@@ -489,6 +498,10 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         _ => Some(cogit::gc::shared_guard(&Repository::discover(".")?)?),
     };
     match command {
+        Command::Convert {
+            object_format,
+            destination,
+        } => cogit::convert::run(&Repository::discover(".")?, &destination, object_format),
         Command::Init {
             ref_format,
             object_format,
@@ -851,7 +864,8 @@ fn grouped_help(cli: &clap::Command) -> String {
         let group = match name {
             "write-tree" | "ls-files" | "hash-object" | "cat-file" | "rev-parse" | "show-ref"
             | "commit-tree" | "ls-tree" | "mktree" | "pack" | "verify-pack" => 1,
-            "check" | "recover" | "gc" | "update-ref" | "symbolic-ref" | "completions" => 2,
+            "check" | "recover" | "gc" | "convert" | "update-ref" | "symbolic-ref"
+            | "completions" => 2,
             _ => 0,
         };
         let out = &mut groups[group];
