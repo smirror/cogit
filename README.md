@@ -8,9 +8,9 @@ cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real file
 
 ## Project status
 
-**Safety note for 0.2.0:** use the [fixes on main](CHANGELOG.md#unreleased) before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. Back up the entire worktree and `.cogit` first.
+**Upgrading from 0.2.0?** Back up the entire worktree and `.cogit`, then install **0.2.1** before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. See the [safety fixes](CHANGELOG.md#safety-fixes).
 
-Version **0.2.0** adds local undo, a shelf for unfinished work and read-only integrity checks. Commit objects and the index still use Git formats. The [roadmap and maintenance policy](docs/roadmap.md) explains what is supported, how changes are tested and which Git features are deliberately out of scope.
+cogit includes local undo, a shelf for unfinished work and read-only integrity checks. Commit objects and the index still use Git formats. The [roadmap and maintenance policy](docs/roadmap.md) explains what is supported, how changes are tested and which Git features are deliberately out of scope.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
