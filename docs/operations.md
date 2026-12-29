@@ -1,5 +1,39 @@
 # Local undo and redo
 
+## Where am I, and what would undo do?
+
+Run `cogit context` once to see the current ref and commit, its parents, the
+last three **applied** local operations, the proposed undo, and working changes.
+For example, in a clean practice repository with a tracked `note`:
+
+```sh
+printf 'draft\n' >> note
+cogit save 'Draft' note
+cogit switch review
+printf 'second draft\n' >> note
+cogit shelve
+cogit context
+cogit undo --preview
+cogit undo
+```
+
+The newest operation is `shelve`, not `save`. Its undo restores the edit on
+`review` without moving HEAD. If you edit `note` after shelving, `context`
+reports why undo is blocked. Move conflicting work aside before retrying. Use
+`cogit log --graph` for more commit history. The cursor is not a complete audit
+trail: undone steps move to the redo side.
+
+The design takes the idea of a focused neighborhood from [Sapling Smartlog](https://sapling-scm.com/docs/overview/smartlog/)
+and distinguishes operations from commits as in `jj op log`. Unlike a command
+that snapshots on inspection, this view does not record edits or reconcile
+history. One workspace guard covers both the history and working changes;
+competing cogit writers must retry. The view also rechecks HEAD and the logical
+index for external changes. It does not freeze edits by other programs.
+It combines information previously spread across `status`, `log` and
+`undo --preview`, plus recent operations not shown by those three commands.
+
+## Preview and replay
+
 ```sh
 cogit undo --preview
 cogit undo
@@ -7,8 +41,10 @@ cogit redo --preview
 cogit redo
 ```
 
-The preview lists the proposed ref, index and working-file changes. It doesn't
-write or reserve anything. The real command checks for conflicts again. If the
+The preview lists the proposed ref, index and working-file changes. It checks
+expected refs, visible lock files, index and file preimages without creating
+locks or writing data. It cannot predict late changes or disk failures. The real
+command checks for conflicts again. If the
 expected branch, index or a file to be replaced has changed, inspect `cogit
 status`, back up your work and move conflicting files aside. Do not remove a lock
 while another writer might be active.

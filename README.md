@@ -58,6 +58,7 @@ cogit log --oneline
 | Switch to a branch, creating it if needed | `cogit switch <name>` |
 | Move a tracked file, keeping edits | `cogit mv <old> <new>` |
 | Bring back a saved version | `cogit restore --from <revision> <path>` |
+| See HEAD, working changes, recent operations and undo readiness | `cogit context` |
 | Preview, undo or redo a local operation | `cogit undo --preview`, `cogit undo`, `cogit redo` |
 | Set tracked work aside and bring it back | `cogit shelve`, `cogit unshelve` |
 | Name a save and compare it to current files | `cogit tag start`, `cogit diff start` |

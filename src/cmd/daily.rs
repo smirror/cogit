@@ -63,13 +63,16 @@ fn union<'a>(a: &'a Snapshot, b: &'a Snapshot) -> BTreeSet<&'a Vec<u8>> {
 /// The everyday view compares working files with HEAD. Old picks retain
 /// their two-part view until they are saved or explicitly unpicked.
 pub fn status(overview: bool) -> io::Result<Vec<u8>> {
-    let repo = Repository::discover(".")?;
+    status_in(&Repository::discover(".")?, overview)
+}
+
+pub fn status_in(repo: &Repository, overview: bool) -> io::Result<Vec<u8>> {
     let tip = repo.resolve_ref("HEAD")?;
-    let head = snapshot::from_tip(&repo, tip.id)?;
-    let index = index::read(&repo)?;
-    let paths = work::paths(&repo)?;
-    let current = work::tracked(&repo, &index, &paths)?;
-    let ignore = work::Ignore::load(&repo)?;
+    let head = snapshot::from_tip(repo, tip.id)?;
+    let index = index::read(repo)?;
+    let paths = work::paths(repo)?;
+    let current = work::tracked(repo, &index, &paths)?;
+    let ignore = work::Ignore::load(repo)?;
     let mut out = Vec::new();
     let legacy = stage::has_picks(&head, &index);
     let mut pending = Vec::new();

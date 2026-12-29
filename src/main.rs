@@ -154,6 +154,8 @@ enum Command {
     Shelve,
     /// Restore the shelf on its original branch and save.
     Unshelve,
+    /// Show HEAD, recent operations, undo readiness and working changes.
+    Context,
     /// Reverse the last local operation without losing later edits.
     Undo {
         /// List the affected refs, index entries and files without changing anything.
@@ -382,6 +384,9 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             )?;
             Ok(Vec::new())
         }
+        Command::Context => cogit::workspace::context(&Repository::discover(".")?, |repo| {
+            cmd::daily::status_in(repo, false)
+        }),
         Command::Undo { preview } => {
             cogit::workspace::replay(&Repository::discover(".")?, false, preview)
         }

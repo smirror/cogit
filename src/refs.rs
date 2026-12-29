@@ -268,6 +268,20 @@ pub(crate) struct Transaction<'a> {
 
 impl<'a> Transaction<'a> {
     pub(crate) fn lock(repo: &Repository, before: &'a Values, after: &Values) -> io::Result<Self> {
+        Self::prepare(repo, before, after, true)
+    }
+
+    /// Check the same ref values and types without creating even a lock file.
+    pub(crate) fn preview(repo: &Repository, before: &'a Values, after: &Values) -> io::Result<()> {
+        Self::prepare(repo, before, after, false).map(drop)
+    }
+
+    fn prepare(
+        repo: &Repository,
+        before: &'a Values,
+        after: &Values,
+        acquire: bool,
+    ) -> io::Result<Self> {
         if before.keys().ne(after.keys()) {
             return Err(invalid("inconsistent ref set"));
         }
@@ -301,12 +315,24 @@ impl<'a> Transaction<'a> {
                     }
                 }
             }
-            let lock = RefLock::acquire(repo, name)?;
+            if acquire {
+                locks.push((name.as_str(), RefLock::acquire(repo, name)?));
+            }
             let actual = loose_value(repo, name)?;
             if &actual != old {
                 return Err(changed());
             }
-            locks.push((name.as_str(), lock));
+            if !acquire {
+                match fs::symlink_metadata(repo.git_dir().join(format!("{name}.lock"))) {
+                    Ok(_) => {
+                        return Err(invalid(format!(
+                            "{name} locked; retry after the other writer finishes"
+                        )))
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+            }
         }
         // Never reveal an older packed value when deleting a loose name.
         match fs::symlink_metadata(repo.git_dir().join("packed-refs")) {
