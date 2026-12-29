@@ -61,7 +61,11 @@ enum Command {
     /// Print a completion script for Bash or Zsh; never edit shell files.
     Completions { shell: Shell },
     /// Initialize or repair .cogit in the current directory.
-    Init,
+    Init {
+        /// Select storage for a new repository (default: files). Never migrate.
+        #[arg(long, value_enum)]
+        ref_format: Option<cogit::repository::RefFormat>,
+    },
     /// Read or set your identity here or with --global.
     #[command(
         after_help = "Examples:\n  cogit config user.name 'Your Name'\n  cogit config user.email you@example.com\n  cogit config user.name\n  cogit config --list\n  cogit config --unset user.email\n\nUse 'cogit config --global user.name NAME' outside a repository.\nIdentity precedence per field: Git environment variables, .cogit/config, $HOME/.cogitconfig."
@@ -146,7 +150,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<ReflogAction>,
     },
-    /// Compact direct refs into packed-refs and prune matching loose copies.
+    /// Compact the reftable stack, or pack and prune direct loose refs.
     PackRefs {
         /// Include all namespaces (the default).
         #[arg(long)]
@@ -336,13 +340,28 @@ enum Command {
     /// Resolve HEAD, a branch, full ref, object ID, HEAD@{n} or branch@{n}.
     #[command(visible_alias = "rev")]
     RevParse { revision: String },
-    /// Move a loose ref only if its current ID matches OLD. Leaves worktree files alone.
+    /// List live refs and their object IDs, excluding HEAD.
+    ShowRef,
+    /// Read a symbolic reference, or set a reftable symbolic reference.
+    SymbolicRef {
+        name: String,
+        target: Option<String>,
+    },
+    /// Move a ref only if its current ID matches OLD. Leaves worktree files alone.
     UpdateRef {
         /// HEAD or a full refs/... name.
         name: String,
+        /// New ID, or expected old ID when deleting.
         new: ObjectId,
         /// Expected current ID; use forty zeros to require an absent ref.
-        old: ObjectId,
+        #[arg(required_unless_present = "delete")]
+        old: Option<ObjectId>,
+        /// Delete the named reftable record (not its symbolic target).
+        #[arg(short = 'd', long, conflicts_with_all = ["old", "no_deref"])]
+        delete: bool,
+        /// Replace a symbolic reftable reference itself with a direct ID.
+        #[arg(long)]
+        no_deref: bool,
     },
     /// Store a commit without moving HEAD. Uses the same identity as commit.
     CommitTree {
@@ -390,6 +409,8 @@ enum SparseAction {
 
 #[derive(Subcommand)]
 enum ReflogAction {
+    /// Delete one reftable log record, leaving the tip unchanged.
+    Delete { selector: Option<String> },
     /// Preview expiry in an idle practice repo. Supply at least one Unix cutoff.
     Expire {
         /// HEAD or one local branch.
@@ -454,7 +475,7 @@ struct CatFileModeArgs {
 fn run(command: Command) -> io::Result<Vec<u8>> {
     // Outlive even the unlocked preparation phase of an explicit-path save.
     let _objects = match &command {
-        Command::Init
+        Command::Init { .. }
         | Command::Config(_)
         | Command::Completions { .. }
         | Command::HashObject { write: false, .. }
@@ -465,7 +486,9 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         _ => Some(cogit::gc::shared_guard(&Repository::discover(".")?)?),
     };
     match command {
-        Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
+        Command::Init { ref_format } => {
+            Ok(format!("{}\n", cmd::init::init(ref_format)?).into_bytes())
+        }
         Command::Config(args) => cmd::config::run(args),
         Command::Completions { shell } => {
             let mut out = Vec::new();
@@ -496,6 +519,15 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             let repo = Repository::discover(".")?;
             let out = match action {
                 None => repo.reflog(reference.as_deref().unwrap_or("HEAD"))?,
+                Some(ReflogAction::Delete { selector: None }) => repo.reflog("delete")?,
+                Some(ReflogAction::Delete {
+                    selector: Some(selector),
+                }) => {
+                    let _objects = cogit::gc::shared_guard(&repo)?;
+                    let _guard = cogit::workspace::guard(&repo, false)?;
+                    repo.delete_reflog_entry(&selector)?;
+                    String::new()
+                }
                 // Keep the existing short-name display even for a branch named expire.
                 Some(ReflogAction::Expire {
                     reference: None,
@@ -744,11 +776,37 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             let (id, _) = Repository::discover(".")?.revision(&revision)?;
             Ok(format!("{id}\n").into_bytes())
         }
-        Command::UpdateRef { name, new, old } => {
-            let expected = (old.as_bytes() != &[0; 20]).then_some(old);
+        Command::ShowRef => Ok(Repository::discover(".")?.show_refs()?.into_bytes()),
+        Command::SymbolicRef { name, target } => {
+            let repo = Repository::discover(".")?;
+            if let Some(target) = target {
+                let _guard = cogit::workspace::guard(&repo, false)?;
+                repo.set_symbolic_ref(&name, &target)?;
+                return Ok(Vec::new());
+            }
+            let resolved = repo.resolve_ref(&name)?;
+            if resolved.target() == name {
+                return Err(io::Error::other("not a symbolic reference"));
+            }
+            Ok(format!("{}\n", resolved.target()).into_bytes())
+        }
+        Command::UpdateRef {
+            name,
+            new,
+            old,
+            delete,
+            no_deref,
+        } => {
+            let expected = old.filter(|id| id.as_bytes() != &[0; 20]);
             let repo = Repository::discover(".")?;
             let _guard = cogit::workspace::guard(&repo, false)?;
-            repo.update_ref(&name, new, expected)?;
+            if delete {
+                repo.delete_ref(&name, new)?;
+            } else if no_deref {
+                repo.update_no_deref(&name, new, expected)?;
+            } else {
+                repo.update_ref(&name, new, expected)?;
+            }
             Ok(Vec::new())
         }
         Command::HashObject { write, file } => {
@@ -783,9 +841,9 @@ fn grouped_help(cli: &clap::Command) -> String {
     for sub in cli.get_subcommands().filter(|c| !c.is_hide_set()) {
         let name = sub.get_name();
         let group = match name {
-            "write-tree" | "ls-files" | "hash-object" | "cat-file" | "rev-parse"
+            "write-tree" | "ls-files" | "hash-object" | "cat-file" | "rev-parse" | "show-ref"
             | "commit-tree" | "ls-tree" | "mktree" | "pack" | "verify-pack" => 1,
-            "check" | "recover" | "gc" | "update-ref" | "completions" => 2,
+            "check" | "recover" | "gc" | "update-ref" | "symbolic-ref" | "completions" => 2,
             _ => 0,
         };
         let out = &mut groups[group];

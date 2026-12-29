@@ -1,0 +1,49 @@
+# Publish refs and their logs together
+
+In the [files backend](internals-refs.md), a branch, HEAD and each log may be separate files. Locking one file does not publish all four at once. Git's [reftable format](https://git-scm.com/docs/reftable) instead writes immutable sorted tables and replaces one manifest, `reftable/tables.list`. The manifest is the commit point for a reference transaction, **not** for the worktree or undo journal.
+
+## Watch a stack grow and shrink
+
+Use an empty disposable directory, a configured identity and Git with reftable and `git refs verify` (tested with Git 2.54). The deletion below permanently removes one test log record.
+
+```sh
+cogit init --ref-format=reftable
+g() { git --git-dir=.cogit --work-tree=. "$@"; }
+test "$(g rev-parse --show-ref-format)" = reftable
+test "$(cogit symbolic-ref HEAD)" = refs/heads/main
+printf first >a
+cogit track a
+one=$(cogit save first)
+printf second >a
+two=$(cogit save second)
+g update-ref refs/heads/native "$one"
+test "$(cogit rev-parse native)" = "$one"
+cogit update-ref -d refs/heads/native "$one"
+test "$(cogit show-ref)" = "$(g show-ref)"
+test "$(g rev-parse 'HEAD@{1}')" = "$one"
+cogit reflog delete 'HEAD@{1}'
+test "$(g reflog --format=%H HEAD)" = "$two"
+test "$(cogit rev-parse 'main@{1}')" = "$one"
+list=.cogit/reftable/tables.list
+wc -l "$list"
+test "$(wc -l <"$list")" -gt 1
+cogit pack-refs --all
+test "$(wc -l <"$list")" -eq 1
+g refs verify
+test "$(g show-ref)" = "$two refs/heads/main"
+test "$(g reflog --format=%H HEAD)" = "$two"
+g fsck --strict
+```
+
+The branch and HEAD share a tip but not a log. A deletion record (a *tombstone*) masks a key in an older table. Compaction must neither resurrect that key nor lose the branch history. Low-level `update-ref -d NAME OLD`, `update-ref --no-deref NAME NEW OLD` and `symbolic-ref NAME TARGET` change names without checking out files. These forms and `reflog delete NAME@{N}` require reftable; use branch and switch commands for ordinary work. Do not use low-level edits as a substitute for undo.
+
+## Follow an update
+
+1. [Discovery](../src/repository.rs) checks repository version 1, `extensions.refStorage`, the manifest and Git's placeholder `HEAD` and `refs/heads` files. The real HEAD lives in a table. New repositories default to files. Reinitialization is not conversion; different repositories may use different backends, but never overlay both in one store.
+2. [Decode](../src/refs/reftable/codec.rs) prefix-compressed names, restart points, direct IDs, peel hints and symbolic targets. Log keys combine a name with a reversed update number, sorting recent movements first. Log blocks use zlib. The footer repeats the header and has a CRC; this does **not** checksum every ref value.
+3. [Merge the records](../src/refs/reftable.rs) from oldest to newest. Under `tables.list.lock`, compare the expected ref chain, not just the final ID. Write the changed refs and logs at one new update number. [Publication](../src/refs/reftable/stack.rs) validates the prospective stack, syncs the new table and directory, rechecks the sources and replaces the manifest by rename. `pack-refs` also locks retiring tables and syncs the new manifest's directory before removing old tables.
+4. An interrupted write can leave an unlisted file, not a new live tip. Never add it to the list by hand. Stop writers, back up the **whole** repository, inspect locks and follow [recovery](recovery.md) for a pending worktree operation. Never remove a live lock. Restore a verified complete backup for missing or damaged listed tables. Older cogit versions cannot open this layout.
+
+Git can use block indexes to seek to a key. For clarity cogit scans the entire stack, including native indexed tables. With T tables, B stored bytes, D decoded bytes and N records, a snapshot costs O(T) table opens, O(B) read I/O, O(D + N log N) work for bounded keys and O(B + D) memory. An append writes a delta plus a new list but rechecks existing bytes. Compaction rewrites the live snapshot, trading write cost for fewer files. Limits: 64 KiB manifest, 64 MiB stored stack, 128 MiB decode budget and a single output block per section with 24-bit block lengths. Compact before hitting limits. GC and time-based log expiry require files storage; they refuse reftable rather than overlook roots.
+
+Run `cargo test --locked --test reftable` for [both writer directions](../tests/reftable.rs), 1,100 native branches, stale writers, interrupted operations, invalid stacks, symbolic chains and tombstones. The [stack unit test](../src/refs/reftable/stack.rs) also displaces a lock before publication.

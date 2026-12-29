@@ -1,7 +1,8 @@
-//! Git files backend. Every ref path is relative to a validated repository;
+//! Git files and reftable backends. Every ref path is relative to a validated repository;
 //! never let a symbolic ref or a filesystem symlink escape that directory.
 mod packed;
 mod reflog;
+pub(crate) mod reftable;
 use crate::object::store::ObjectStore;
 use crate::object::{Object, ObjectId};
 use crate::repository::Repository;
@@ -115,6 +116,9 @@ fn path_parent<'a>(repo: &Repository, name: &'a str, create: bool) -> io::Result
 // The recovery journal stores *logical* values, not the storage layout.
 // A repack by Git must not look like an interrupted deletion.
 pub(crate) fn loose_value(repo: &Repository, name: &str) -> io::Result<Option<String>> {
+    if repo.reftable()? {
+        return reftable::read_value(repo, name);
+    }
     match read_loose(repo, name) {
         Ok(value) => Ok(Some(value)),
         Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => {
@@ -150,6 +154,40 @@ fn read_loose(repo: &Repository, name: &str) -> io::Result<String> {
     Ok(line)
 }
 
+fn resolve_with(
+    name: &str,
+    mut lookup: impl FnMut(&str) -> io::Result<Option<String>>,
+) -> io::Result<ResolvedRef> {
+    let mut chain = vec![name.to_owned()];
+    loop {
+        let current = chain.last().unwrap();
+        validate(current)?;
+        let Some(line) = lookup(current)? else {
+            return Ok(ResolvedRef { chain, id: None });
+        };
+        if let Some(next) = line.strip_prefix("ref: ") {
+            if !next.starts_with("refs/")
+                || chain.len() >= MAX_DEPTH
+                || chain.iter().any(|s| s == next)
+            {
+                return Err(invalid("invalid, cyclic or too deep symbolic reference"));
+            }
+            chain.push(next.to_owned());
+            continue;
+        }
+        let id: ObjectId = line
+            .parse()
+            .map_err(|_| invalid(format!("invalid object ID in {current}")))?;
+        if id.as_bytes() == &[0; 20] {
+            return Err(invalid("null object ID in ref"));
+        }
+        return Ok(ResolvedRef {
+            chain,
+            id: Some(id),
+        });
+    }
+}
+
 impl Repository {
     pub fn objects(&self) -> ObjectStore {
         ObjectStore::new(self.git_dir().join("objects"))
@@ -157,33 +195,10 @@ impl Repository {
 
     /// Resolve symbolic chains. Only absence allows a fallback to packed-refs.
     pub fn resolve_ref(&self, name: &str) -> io::Result<ResolvedRef> {
-        let mut chain = vec![name.to_owned()];
-        loop {
-            let current = chain.last().unwrap();
-            let Some(line) = loose_value(self, current)? else {
-                return Ok(ResolvedRef { chain, id: None });
-            };
-            if let Some(next) = line.strip_prefix("ref: ") {
-                if !next.starts_with("refs/")
-                    || chain.len() >= MAX_DEPTH
-                    || chain.iter().any(|s| s == next)
-                {
-                    return Err(invalid("invalid, cyclic or too deep symbolic reference"));
-                }
-                chain.push(next.to_owned());
-                continue;
-            }
-            let id: ObjectId = line
-                .parse()
-                .map_err(|_| invalid(format!("invalid object ID in {current}")))?;
-            if id.as_bytes() == &[0; 20] {
-                return Err(invalid("null object ID in ref"));
-            }
-            return Ok(ResolvedRef {
-                chain,
-                id: Some(id),
-            });
+        if self.reftable()? {
+            return reftable::resolve(self, name);
         }
+        resolve_with(name, |n| loose_value(self, n))
     }
 
     /// Resolve short names only when a branch and a tag cannot be confused.
@@ -305,6 +320,9 @@ impl Repository {
     }
 
     fn publish(&self, before: &ResolvedRef, new: ObjectId) -> io::Result<()> {
+        if self.reftable()? {
+            return reftable::Writer::acquire(self)?.update(before, Some(new), true);
+        }
         // Lock the symbolic links as well: a concurrent switch must not redirect
         // an update. Acquisition is non-blocking; on failure drop only our locks.
         Packed::read(self)?.lookup(before.target())?;
@@ -374,7 +392,9 @@ fn check_counterpart(repo: &Repository, name: &str) -> io::Result<()> {
         return Err(invalid("cannot create HEAD"));
     };
     let opposite = repo.resolve_ref(&other)?;
-    check_unlocked(repo, &other)?;
+    if !repo.reftable()? {
+        check_unlocked(repo, &other)?;
+    }
     if opposite.id.is_some() || opposite.target() != other {
         return Err(invalid("name is already in use"));
     }
@@ -382,23 +402,32 @@ fn check_counterpart(repo: &Repository, name: &str) -> io::Result<()> {
 }
 
 pub(crate) struct Transaction<'a> {
+    table: Option<reftable::Writer<'a>>,
     removal: Option<Removal>,
     logs: Option<Logs>,
     locks: Vec<(&'a str, RefLock<'a>)>,
 }
 
 impl<'a> Transaction<'a> {
-    pub(crate) fn lock(repo: &Repository, before: &'a Values, after: &Values) -> io::Result<Self> {
+    pub(crate) fn lock(
+        repo: &'a Repository,
+        before: &'a Values,
+        after: &Values,
+    ) -> io::Result<Self> {
         Self::prepare(repo, before, after, true)
     }
 
     /// Check the same ref values and types without creating even a lock file.
-    pub(crate) fn preview(repo: &Repository, before: &'a Values, after: &Values) -> io::Result<()> {
+    pub(crate) fn preview(
+        repo: &'a Repository,
+        before: &'a Values,
+        after: &Values,
+    ) -> io::Result<()> {
         Self::prepare(repo, before, after, false).map(drop)
     }
 
     fn prepare(
-        repo: &Repository,
+        repo: &'a Repository,
         before: &'a Values,
         after: &Values,
         acquire: bool,
@@ -406,12 +435,18 @@ impl<'a> Transaction<'a> {
         if before.keys().ne(after.keys()) {
             return Err(invalid("inconsistent ref set"));
         }
-        let packed = Packed::read(repo)?;
+        let is_table = repo.reftable()?;
+        let table = (is_table && acquire)
+            .then(|| reftable::Writer::acquire(repo))
+            .transpose()?;
+        let packed = (!is_table).then(|| Packed::read(repo)).transpose()?;
         let mut locks = Vec::new();
         let mut deleted = Vec::new();
         for (name, old) in before {
             validate(name)?;
-            packed.lookup(name)?;
+            if let Some(packed) = &packed {
+                packed.lookup(name)?;
+            }
             let new = &after[name];
             if new != old {
                 if name != "HEAD"
@@ -451,6 +486,9 @@ impl<'a> Transaction<'a> {
                     deleted.push(name.as_str());
                 }
             }
+            if is_table {
+                continue;
+            }
             if acquire {
                 locks.push((name.as_str(), RefLock::acquire(repo, name)?));
             }
@@ -464,6 +502,19 @@ impl<'a> Transaction<'a> {
                 }
                 check_unlocked(repo, name)?;
             }
+        }
+        if is_table {
+            if let Some(writer) = &table {
+                writer.preflight(before, after)?;
+            } else {
+                reftable::preview(repo, before, after)?;
+            }
+            return Ok(Self {
+                table,
+                locks,
+                removal: None,
+                logs: None,
+            });
         }
         let removal = if deleted.is_empty() {
             None
@@ -494,6 +545,7 @@ impl<'a> Transaction<'a> {
             }
         });
         Ok(Self {
+            table: None,
             locks,
             removal,
             logs,
@@ -503,6 +555,14 @@ impl<'a> Transaction<'a> {
     /// Create destinations before moving HEAD, and remove sources last. A late
     /// failure may leave both names, never an unreferenced branch in transit.
     pub(crate) fn publish(&mut self, before: &Values, after: &Values) -> io::Result<()> {
+        if let Some(table) = self.table.take() {
+            let action = if before.get("HEAD") != after.get("HEAD") {
+                "switch"
+            } else {
+                "ref transaction"
+            };
+            return table.commit(before, after, action);
+        }
         for (name, lock) in &mut self.locks {
             if before[*name] == after[*name] {
                 continue;
@@ -526,6 +586,8 @@ pub(crate) struct LockedHead<'a> {
     source: Option<&'a ResolvedRef>,
     locks: Vec<RefLock<'a>>,
     logs: Option<HeadLogs>,
+    table: Option<reftable::Writer<'a>>,
+    backup: Option<(String, ObjectId)>,
     leaf: usize,
 }
 
@@ -536,7 +598,11 @@ impl<'a> LockedHead<'a> {
         source: Option<&'a ResolvedRef>,
     ) -> io::Result<Self> {
         let mut refs = Self::acquire_recovery(repo, head, source)?;
-        refs.logs = Some(HeadLogs::open(repo, &head.chain)?);
+        if refs.table.is_some() {
+            reflog::identity()?;
+        } else {
+            refs.logs = Some(HeadLogs::open(repo, &head.chain)?);
+        }
         Ok(refs)
     }
 
@@ -551,7 +617,11 @@ impl<'a> LockedHead<'a> {
             Movement::Stay => Self::acquire_recovery(repo, head, source),
             Movement::Switch(_) => {
                 let mut refs = Self::acquire_recovery(repo, head, source)?;
-                refs.logs = Some(HeadLogs::open(repo, &head.chain[..1])?);
+                if refs.table.is_some() {
+                    reflog::identity()?;
+                } else {
+                    refs.logs = Some(HeadLogs::open(repo, &head.chain[..1])?);
+                }
                 Ok(refs)
             }
             _ => Self::acquire(repo, head, source),
@@ -565,6 +635,26 @@ impl<'a> LockedHead<'a> {
         head: &'a ResolvedRef,
         source: Option<&'a ResolvedRef>,
     ) -> io::Result<Self> {
+        if repo.reftable()? {
+            let writer = reftable::Writer::acquire(repo)?;
+            writer.check(head)?;
+            if let Some(source) = source {
+                writer.check(source)?;
+            }
+            if head.id.is_none() && head.target().starts_with("refs/heads/") {
+                check_counterpart(repo, head.target())?;
+            }
+            return Ok(Self {
+                repo,
+                head,
+                source,
+                locks: Vec::new(),
+                logs: None,
+                table: Some(writer),
+                backup: None,
+                leaf: 0,
+            });
+        }
         let packed = Packed::read(repo)?;
         packed.lookup(head.target())?;
         if head.id.is_none() && head.target().starts_with("refs/heads/") {
@@ -594,8 +684,27 @@ impl<'a> LockedHead<'a> {
             source,
             locks,
             logs: None,
+            table: None,
+            backup: None,
             leaf,
         })
+    }
+
+    fn publish_table(&mut self, name: &str, value: Option<String>, action: &str) -> io::Result<()> {
+        let mut before = self.head.values();
+        if let Some(source) = self.source {
+            before.extend(source.values());
+        }
+        let mut after = before.clone();
+        after.insert(name.into(), value);
+        if let Some((name, id)) = self.backup.take() {
+            before.insert(name.clone(), None);
+            after.insert(name, Some(id.to_string()));
+        }
+        self.table
+            .take()
+            .ok_or_else(changed)?
+            .commit(&before, &after, action)
     }
 
     pub fn switch(&mut self, target: &str) -> io::Result<()> {
@@ -604,6 +713,9 @@ impl<'a> LockedHead<'a> {
             .source
             .filter(|s| s.target() == target)
             .ok_or_else(changed)?;
+        if self.table.is_some() {
+            return self.publish_table("HEAD", Some(format!("ref: {target}")), "switch");
+        }
         let logs = self.logs.as_ref().ok_or_else(changed)?;
         let from = self.head.target().trim_start_matches("refs/heads/");
         let to = target.trim_start_matches("refs/heads/");
@@ -613,6 +725,17 @@ impl<'a> LockedHead<'a> {
     }
 
     pub fn advance(&mut self, id: ObjectId) -> io::Result<()> {
+        if self.table.is_some() {
+            return self.publish_table(
+                self.head.target(),
+                Some(id.to_string()),
+                if self.source.is_some() {
+                    "merge"
+                } else {
+                    "advance"
+                },
+            );
+        }
         let logs = self.logs.as_ref().ok_or_else(changed)?;
         let message = if self.source.is_some() {
             "cogit: merge"
@@ -625,12 +748,24 @@ impl<'a> LockedHead<'a> {
 
     /// Establish a durable name before changing the index or the branch tip.
     /// Repeating an edit of the same commit can reuse its exact backup only.
-    pub fn back_up_tip(&self, repo: &Repository, head: &ResolvedRef) -> io::Result<()> {
+    pub fn back_up_tip(&mut self, repo: &Repository, head: &ResolvedRef) -> io::Result<()> {
         let old = head.local_tip()?;
         check_counterpart(repo, head.target())?;
+        let name = format!("refs/cogit/backup/{old}");
+        if self.table.is_some() {
+            // In the table backend the backup and the rewrite become durable
+            // together, or the original tip remains reachable.
+            let backup = repo.resolve_ref(&name)?;
+            if backup.target() != name || backup.id.is_some_and(|id| id != old) {
+                return Err(invalid("unexpected backup ref"));
+            }
+            if backup.id.is_none() {
+                self.backup = Some((name, old));
+            }
+            return Ok(());
+        }
         check_unlocked(repo, "packed-refs")?;
         check_unlocked(repo, "packed-refs.new")?;
-        let name = format!("refs/cogit/backup/{old}");
         Packed::read(repo)?.lookup(&name)?;
         let mut lock = RefLock::acquire(repo, &name)?;
         let backup = repo.resolve_ref(&name)?;
@@ -646,9 +781,12 @@ impl<'a> LockedHead<'a> {
     }
 
     /// Undo the first save. Keep symbolic HEAD, remove both target representations.
-    pub fn make_unborn(&self) -> io::Result<()> {
+    pub fn make_unborn(&mut self) -> io::Result<()> {
         self.head.local_tip()?;
         let name = self.head.target();
+        if self.table.is_some() {
+            return self.publish_table(name, None, "unsave");
+        }
         let mut removal = Removal::prepare(self.repo, std::iter::once(name))?;
         let logs = self.logs.as_ref().ok_or_else(changed)?;
         removal.publish()?;

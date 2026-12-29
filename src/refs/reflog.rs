@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const ZERO: ObjectId = ObjectId::from_bytes([0; 20]);
 
-fn identity() -> io::Result<Signature> {
+pub(super) fn identity() -> io::Result<Signature> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| invalid("invalid system time"))?;
@@ -194,7 +194,7 @@ impl HeadLogs {
 
 const LIMIT: u64 = 16 * 1024 * 1024;
 
-fn log_name(spec: &str) -> io::Result<String> {
+pub(super) fn log_name(spec: &str) -> io::Result<String> {
     let name = if spec == "HEAD" || spec.starts_with("refs/") {
         spec.to_owned()
     } else {
@@ -216,6 +216,9 @@ fn branch_log(repo: &Repository, spec: &str) -> io::Result<String> {
 }
 
 fn read_log(repo: &Repository, name: &str) -> io::Result<String> {
+    if repo.reftable()? {
+        return reftable::log(repo, name);
+    }
     let file = regular(repo, &format!("logs/{name}"))?;
     Logs::validate_file(&file)?;
     let mut data = String::new();
@@ -301,9 +304,13 @@ impl Repository {
         let current = self.resolve_ref(&name)?;
         let tip = current.id.ok_or_else(|| invalid("missing reflog ref"))?;
         let data = read_log(self, &name)?;
-        check_unlocked(self, &format!("logs/{name}"))?;
-        for link in &current.chain {
-            check_unlocked(self, link)?;
+        if self.reftable()? {
+            check_unlocked(self, "reftable/tables.list")?;
+        } else {
+            check_unlocked(self, &format!("logs/{name}"))?;
+            for link in &current.chain {
+                check_unlocked(self, link)?;
+            }
         }
         if self.resolve_ref(&name)? != current {
             return Err(changed());

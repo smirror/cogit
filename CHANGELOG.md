@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0 — 2026-12-29
+
+### Store refs and logs in a reftable stack
+
+- `init --ref-format=reftable` opts a new repository into Git-compatible SHA-1 reftables. Files remain the default. There is no in-place conversion.
+- Inspect names with `show-ref` and `symbolic-ref`. Reftable writes publish ref and log changes through one locked manifest. `pack-refs --all` compacts the stack. The new lab compares both writers, including deletion records.
+- Reftable supports single-entry `reflog delete`, not time-based expiry or GC. Low-level ref edits do not check out files. Back up the entire repository before maintenance. Older binaries cannot read reftable repositories.
+
 ## 0.10.0 — 2026-12-29
 
 ### Look up objects across packs

@@ -1,0 +1,403 @@
+//! One logical snapshot for a symbolic chain; one immutable table for all
+//! changed refs and their reflogs. Full compaction alone may drop tombstones.
+mod codec;
+mod stack;
+
+use super::*;
+use crate::object::id::OBJECT_ID_LEN;
+pub(crate) use stack::init;
+use stack::Stack;
+pub(super) use stack::Writer;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+const ZERO: ObjectId = ObjectId::from_bytes([0; OBJECT_ID_LEN]);
+
+#[derive(Clone)]
+enum Value {
+    Direct(ObjectId, Option<ObjectId>),
+    Symbolic(String),
+}
+
+#[derive(Clone)]
+struct Log {
+    old: ObjectId,
+    new: ObjectId,
+    name: String,
+    email: String,
+    seconds: usize,
+    zone: i16,
+    message: String,
+}
+
+impl Log {
+    fn new(old: ObjectId, new: ObjectId, message: &str) -> io::Result<Self> {
+        let who = reflog::identity()?;
+        let (name, rest) = who.as_str().split_once(" <").ok_or_else(changed)?;
+        let (email, date) = rest.split_once("> ").ok_or_else(changed)?;
+        let (seconds, zone) = date.split_once(' ').ok_or_else(changed)?;
+        let hhmm: i16 = zone.parse().map_err(|_| invalid("invalid reflog zone"))?;
+        Ok(Self {
+            old,
+            new,
+            name: name.into(),
+            email: email.into(),
+            seconds: seconds
+                .parse()
+                .map_err(|_| invalid("invalid reflog date"))?,
+            zone: hhmm / 100 * 60 + hhmm % 100,
+            message: format!("{message}\n"),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Records {
+    refs: BTreeMap<String, (u64, Option<Value>)>,
+    logs: BTreeMap<(String, Reverse<u64>), Option<Log>>,
+}
+
+impl Records {
+    fn finish_snapshot(&mut self) -> io::Result<()> {
+        self.refs.retain(|_, (_, value)| value.is_some());
+        self.logs.retain(|_, value| value.is_some());
+        if self.value("HEAD").is_none() {
+            return Err(invalid("missing reftable HEAD"));
+        }
+        for (name, (_, value)) in &self.refs {
+            if matches!(value, Some(Value::Symbolic(_))) {
+                self.resolve(name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn value(&self, name: &str) -> Option<String> {
+        match self.refs.get(name)?.1.as_ref()? {
+            Value::Direct(id, _) => Some(id.to_string()),
+            Value::Symbolic(target) => Some(format!("ref: {target}")),
+        }
+    }
+
+    fn resolve(&self, name: &str) -> io::Result<ResolvedRef> {
+        resolve_with(name, |name| Ok(self.value(name)))
+    }
+
+    fn log(&self, name: &str) -> io::Result<String> {
+        let mut out = String::new();
+        for ((key, _), log) in self.logs.iter().rev() {
+            if key != name {
+                continue;
+            }
+            let Some(log) = log else { continue };
+            // Git uses an all-zero entry to mark an empty reflog after expiry.
+            if log.old == ZERO && log.new == ZERO {
+                continue;
+            }
+            let zone = log.zone.unsigned_abs();
+            let sign = if log.zone < 0 { '-' } else { '+' };
+            let message = log.message.strip_suffix('\n').unwrap_or(&log.message);
+            if message.contains(['\n', '\r']) {
+                return Err(invalid("unsupported multi-line reflog message"));
+            }
+            writeln!(
+                out,
+                "{} {} {} <{}> {} {sign}{:02}{:02}\t{message}",
+                log.old,
+                log.new,
+                log.name,
+                log.email,
+                log.seconds,
+                zone / 60,
+                zone % 60
+            )
+            .unwrap();
+            if out.len() > 16 * 1024 * 1024 {
+                return Err(invalid("oversized reflog"));
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub(super) fn read_value(repo: &Repository, name: &str) -> io::Result<Option<String>> {
+    validate(name)?;
+    Ok(Stack::read(repo)?.records.value(name))
+}
+
+pub(super) fn resolve(repo: &Repository, name: &str) -> io::Result<ResolvedRef> {
+    Stack::read(repo)?.records.resolve(name)
+}
+
+pub(super) fn names(repo: &Repository, prefix: &str) -> io::Result<Vec<String>> {
+    Ok(Stack::read(repo)?
+        .records
+        .refs
+        .into_keys()
+        .filter(|n| n.starts_with(prefix))
+        .collect())
+}
+
+pub(super) fn log(repo: &Repository, name: &str) -> io::Result<String> {
+    Stack::read(repo)?.records.log(name)
+}
+
+pub(super) fn preview(repo: &Repository, before: &Values, after: &Values) -> io::Result<()> {
+    check_unlocked(repo, "reftable/tables.list")?;
+    let stack = Stack::read(repo)?;
+    stack
+        .delta(repo, before, after, "ref transaction")
+        .map(drop)
+}
+
+impl Stack {
+    fn delta(
+        &self,
+        repo: &Repository,
+        before: &Values,
+        after: &Values,
+        message: &str,
+    ) -> io::Result<Records> {
+        if before.keys().ne(after.keys()) {
+            return Err(invalid("inconsistent reftable update"));
+        }
+        let index = self
+            .max
+            .checked_add(1)
+            .ok_or_else(|| invalid("reftable update index exhausted"))?;
+        let mut delta = Records::default();
+        let mut names: BTreeSet<_> = self.records.refs.keys().cloned().collect();
+        let mut affected = BTreeSet::from(["HEAD".to_owned()]);
+        for (name, old) in before {
+            validate(name)?;
+            if &self.records.value(name) != old {
+                return Err(changed());
+            }
+            let new = after.get(name).ok_or_else(changed)?;
+            if new == old {
+                continue;
+            }
+            let value = match new {
+                Some(raw) => {
+                    names.insert(name.clone());
+                    if let Some(target) = raw.strip_prefix("ref: ") {
+                        validate(target)?;
+                        if target == "HEAD" {
+                            return Err(invalid("invalid symbolic target"));
+                        }
+                        Some(Value::Symbolic(target.into()))
+                    } else {
+                        let id = raw
+                            .parse()
+                            .map_err(|_| invalid("invalid reftable object ID"))?;
+                        let object = repo.objects().read(&id)?;
+                        if (name == "HEAD" || name.starts_with("refs/heads/"))
+                            && !matches!(object, Object::Commit(_))
+                        {
+                            return Err(invalid("expected commit for branch"));
+                        }
+                        let peeled = if matches!(object, Object::Tag(_)) {
+                            Some(repo.peel(id, object)?.0)
+                        } else {
+                            None
+                        };
+                        Some(Value::Direct(id, peeled))
+                    }
+                }
+                None => {
+                    if name == "HEAD" {
+                        return Err(invalid("cannot delete HEAD"));
+                    }
+                    names.remove(name);
+                    // Git removes the branch log with the branch. Mask each
+                    // historical key until all older tables are compacted.
+                    for key in self.records.logs.keys().filter(|(n, _)| n == name) {
+                        delta.logs.insert(key.clone(), None);
+                    }
+                    None
+                }
+            };
+            delta.refs.insert(name.clone(), (index, value));
+        }
+        // A reversible branch rename creates and deletes the same direct tip
+        // in one transaction. Keep the original history under the new name.
+        for (src, old) in before {
+            if !src.starts_with("refs/heads/") || old.is_none() || after[src].is_some() {
+                continue;
+            }
+            if let Some((dst, _)) = after
+                .iter()
+                .find(|(n, v)| n.starts_with("refs/heads/") && before[*n].is_none() && *v == old)
+            {
+                for ((_, seq), log) in self.records.logs.iter().filter(|((n, _), _)| n == src) {
+                    delta.logs.insert((dst.clone(), *seq), log.clone());
+                }
+            }
+        }
+        // Table names are byte-exact, even on a case-insensitive volume.
+        if names
+            .iter()
+            .any(|n| n.match_indices('/').any(|(i, _)| names.contains(&n[..i])))
+        {
+            return Err(invalid("conflicting reftable ref names"));
+        }
+        affected.extend(before.keys().cloned());
+        for name in affected {
+            let old = self.records.resolve(&name)?;
+            let new = resolve_with(&name, |n| {
+                Ok(after
+                    .get(n)
+                    .cloned()
+                    .unwrap_or_else(|| self.records.value(n)))
+            })?;
+            if !names.contains(&name) || (old.id == new.id && !delta.refs.contains_key(&name)) {
+                continue;
+            }
+            let from = old.id.unwrap_or(ZERO);
+            let to = new.id.unwrap_or(ZERO);
+            if from == ZERO && to == ZERO {
+                continue;
+            }
+            let message = if name == "HEAD" && message == "switch" {
+                format!(
+                    "checkout: moving from {} to {}",
+                    old.target().trim_start_matches("refs/heads/"),
+                    new.target().trim_start_matches("refs/heads/")
+                )
+            } else {
+                format!("cogit: {message}")
+            };
+            delta
+                .logs
+                .insert((name, Reverse(index)), Some(Log::new(from, to, &message)?));
+        }
+        Ok(delta)
+    }
+}
+
+impl Writer<'_> {
+    pub fn preflight(&self, before: &Values, after: &Values) -> io::Result<()> {
+        self.base
+            .delta(self.repo, before, after, "ref transaction")
+            .map(drop)
+    }
+
+    pub fn check(&self, resolved: &ResolvedRef) -> io::Result<()> {
+        if self.base.records.resolve(&resolved.chain[0])? != *resolved {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    pub fn commit(self, before: &Values, after: &Values, action: &str) -> io::Result<()> {
+        let delta = self.base.delta(self.repo, before, after, action)?;
+        if delta.refs.is_empty() {
+            return Ok(());
+        }
+        let index = self.base.max + 1;
+        self.publish(codec::encode(&delta, index, index)?, index, index, false)
+    }
+
+    pub fn update(
+        self,
+        before: &ResolvedRef,
+        new: Option<ObjectId>,
+        deref: bool,
+    ) -> io::Result<()> {
+        self.check(before)?;
+        let values = before.values();
+        let mut after = values.clone();
+        let name = if deref {
+            before.target()
+        } else {
+            &before.chain[0]
+        };
+        after.insert(name.into(), new.map(|id| id.to_string()));
+        self.commit(&values, &after, "update-ref")
+    }
+}
+
+impl Repository {
+    /// List all live names below refs/, resolving aliases within the same
+    /// table snapshot even when a concurrent writer replaces the manifest.
+    pub fn show_refs(&self) -> io::Result<String> {
+        let mut out = String::new();
+        if self.reftable()? {
+            let records = Stack::read(self)?.records;
+            for name in records.refs.keys().filter(|n| n.starts_with("refs/")) {
+                if let Some(id) = records.resolve(name)?.id {
+                    writeln!(out, "{id} {name}").unwrap();
+                }
+            }
+        } else {
+            for name in self.ref_names("refs")? {
+                if let Some(id) = self.resolve_ref(&name)?.id {
+                    writeln!(out, "{id} {name}").unwrap();
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Discard exactly one movement, not the current ref or any other log.
+    pub fn delete_reflog_entry(&self, selector: &str) -> io::Result<()> {
+        let bad = || invalid("expected a reftable reflog entry such as HEAD@{1}");
+        let (spec, suffix) = selector.split_once("@{").ok_or_else(bad)?;
+        let index = suffix
+            .strip_suffix('}')
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(bad)?;
+        let name = reflog::log_name(spec)?;
+        let writer = Writer::acquire(self)?;
+        let (key, _) = writer
+            .base
+            .records
+            .logs
+            .iter()
+            .filter(|((n, _), v)| {
+                n == &name
+                    && v.as_ref()
+                        .is_some_and(|log| log.old != ZERO || log.new != ZERO)
+            })
+            .nth(index)
+            .ok_or_else(bad)?;
+        let mut delta = Records::default();
+        delta.logs.insert(key.clone(), None);
+        let next = writer.base.max.checked_add(1).ok_or_else(bad)?;
+        writer.publish(codec::encode(&delta, next, next)?, next, next, false)
+    }
+
+    /// Low-level symbolic write. Like update-ref, this does not check out files.
+    pub fn set_symbolic_ref(&self, name: &str, target: &str) -> io::Result<()> {
+        validate(name)?;
+        validate(target)?;
+        let writer = Writer::acquire(self)?;
+        let before = writer.base.records.resolve(name)?.values();
+        let mut after = before.clone();
+        after.insert(name.into(), Some(format!("ref: {target}")));
+        writer.commit(&before, &after, "symbolic-ref")
+    }
+
+    pub fn delete_ref(&self, name: &str, expected: ObjectId) -> io::Result<()> {
+        let before = self.resolve_ref(name)?;
+        if name == "HEAD" || before.id != Some(expected) {
+            return Err(changed());
+        }
+        Writer::acquire(self)?.update(&before, None, false)
+    }
+
+    pub fn update_no_deref(
+        &self,
+        name: &str,
+        id: ObjectId,
+        expected: Option<ObjectId>,
+    ) -> io::Result<()> {
+        let before = self.resolve_ref(name)?;
+        if before.id != expected {
+            return Err(changed());
+        }
+        Writer::acquire(self)?.update(&before, Some(id), false)
+    }
+}
