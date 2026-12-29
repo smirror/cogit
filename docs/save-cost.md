@@ -47,7 +47,7 @@ process does not inherit verification results.
 ## Measurements
 
 Base and pre-change main `0ca04c60cd07402edd05b2f0c91096dcfaf66385`; candidate
-is the local source diff against that commit (SHA-256 of `git diff HEAD -- src`:
+is the source at `b19f4eb` (SHA-256 of `git diff 0ca04c6 b19f4eb -- src`:
 `99b809d4ed1e018145d41002aa974446e8b3c32dcd8c6b3794c3257ee0bbc91f`).
 Apple M4 Pro, 14 CPUs, 64 GiB, macOS 27.3.1 arm64, APFS on a USB SSD,
 Rust 1.101.0 release, Git 2.54.0, Python 3.15.3. See the [pre-measurement

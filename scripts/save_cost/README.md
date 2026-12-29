@@ -14,7 +14,7 @@ base=0ca04c60cd07402edd05b2f0c91096dcfaf66385
 mkdir -p target
 mkdir "$d"
 git rev-parse HEAD origin/main
-git diff --exit-code "$base" -- Cargo.toml Cargo.lock rust-toolchain.toml
+git diff --exit-code HEAD -- Cargo.toml Cargo.lock rust-toolchain.toml src
 cargo build --locked --release
 cp target/release/cogit "$d/final"
 python3 -B "$s/variant.py" --ref "$base" "$d/base"
@@ -25,7 +25,7 @@ for b in base final; do
 done
 ```
 
-`variant.py` copies the current manifests and either the indicated revision's `src` or the working source. No checkout or installation is needed. The initial Cargo build populates the dependency cache for subsequent offline builds. `build_probe.py` injects hooks only into disposable source copies. It fails if a probe site is missing or ambiguous. Normal CLI measurements never use those hooks. Preserve the four binary hashes, `git diff` and system details with the data.
+`variant.py --ref` takes `src`, both Cargo files and the toolchain pin from the specified revision. Without `--ref` it uses the working tree. The original comparison predates the 0.2.1 version bump, which changed the package version but not the save code. No checkout or installation is needed. The initial Cargo build populates the dependency cache for subsequent offline builds. `build_probe.py` injects hooks only into disposable source copies. It fails if a probe site is missing or ambiguous. Normal CLI measurements never use those hooks. Preserve the four binary hashes, `git diff` and system details with the data.
 
 Each `--case` is `tracked:changed:shape:iterations`, including iteration 0. Binary order reverses every iteration. JSONL files are created exclusively: use new names for reruns. One case uses one temporary repository, separate HOME and real `.git` sentinel. The harness checks cleanup on normal exit. Do not use Python `-O`.
 

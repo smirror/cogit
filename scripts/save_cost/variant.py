@@ -12,11 +12,19 @@ from build_probe import ROOT, inject
 def build(args):
     with tempfile.TemporaryDirectory(prefix="save-variant-") as d:
         source = Path(d)
-        for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]:
-            shutil.copyfile(ROOT / file, source / file)
+        manifests = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]
         if args.ref:
             files = subprocess.check_output(
-                ["git", "ls-tree", "-r", "--name-only", args.ref, "--", "src"],
+                [
+                    "git",
+                    "ls-tree",
+                    "-r",
+                    "--name-only",
+                    args.ref,
+                    "--",
+                    "src",
+                    *manifests,
+                ],
                 cwd=ROOT,
                 text=True,
             )
@@ -28,6 +36,8 @@ def build(args):
                     )
                 )
         else:
+            for file in manifests:
+                shutil.copyfile(ROOT / file, source / file)
             shutil.copytree(ROOT / "src", source / "src")
         if args.workers:
             path = source / "src/snapshot.rs"
