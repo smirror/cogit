@@ -61,10 +61,6 @@ fn take<'a>(data: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     Ok(head)
 }
 
-fn word(data: &mut &[u8]) -> io::Result<usize> {
-    Ok(u32::from_be_bytes(take(data, 4)?.try_into().unwrap()) as usize)
-}
-
 fn field<'a>(data: &mut &'a [u8], end: u8) -> io::Result<&'a [u8]> {
     let n = data.iter().position(|&b| b == end).ok_or_else(bad)?;
     Ok(&take(data, n + 1)?[..n])
@@ -102,28 +98,11 @@ fn cache_tree(mut data: &[u8], roots: &mut Roots) -> io::Result<()> {
     Ok(())
 }
 
-// The index reader validates records, checksum and split overlay but can skip
-// optional extensions. A collector must not skip e.g. resolve-undo (REUC).
-fn extensions(bytes: &[u8], shared: bool, roots: &mut Roots) -> io::Result<()> {
-    let mut data = bytes
-        .get(8..bytes.len().saturating_sub(20))
-        .ok_or_else(bad)?;
-    for _ in 0..word(&mut data)? {
-        let entry = take(&mut data, 62)?;
-        let extra = if entry[60] & 0x40 != 0 { 2 } else { 0 };
-        take(&mut data, extra)?;
-        let length = 62 + extra + field(&mut data, 0)?.len() + 1;
-        take(&mut data, length.next_multiple_of(8) - length)?;
-    }
-    while !data.is_empty() {
-        let signature = take(&mut data, 4)?;
-        let n = word(&mut data)?;
-        let payload = take(&mut data, n)?;
-        match signature {
-            b"TREE" => cache_tree(payload, roots)?,
-            b"link" if !shared => (),
-            _ => return Err(invalid("unsupported index extension during GC")),
-        }
+fn index_roots(repo: &Repository, bytes: &[u8], shared: bool, roots: &mut Roots) -> io::Result<()> {
+    let (entries, tree) = index::for_collection(repo, bytes, shared)?;
+    roots.extend(entries.values().map(|e| (e.id, Some("blob"))));
+    if let Some(data) = tree {
+        cache_tree(&data, roots)?;
     }
     Ok(())
 }
@@ -147,9 +126,12 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
         packed(repo, &mut roots)?;
     }
     if files.contains_key("index") {
-        let entries = index::read_stages(repo)?;
-        roots.extend(entries.values().map(|e| (e.id, Some("blob"))));
-        extensions(&fs::read(repo.git_dir().join("index"))?, false, &mut roots)?;
+        index_roots(
+            repo,
+            &fs::read(repo.git_dir().join("index"))?,
+            false,
+            &mut roots,
+        )?;
     } else {
         index::read_for_update(repo)?; // refuses a missing nonempty index
     }
@@ -179,9 +161,7 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
             if !bytes.ends_with(oid(id)?.as_bytes()) {
                 return Err(bad());
             }
-            let entries = index::decode(&bytes)?;
-            roots.extend(entries.values().map(|e| (e.id, Some("blob"))));
-            extensions(&bytes, true, &mut roots)?;
+            index_roots(repo, &bytes, true, &mut roots)?;
         }
     }
     repo.operation_roots(&operations, files.contains_key("operations"), &mut roots)?;

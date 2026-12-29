@@ -33,8 +33,8 @@ fn shared(repo: &Repository, id: ObjectId) -> io::Result<Vec<Record>> {
     Ok(parsed.records)
 }
 
-fn store_shared(repo: &Repository, records: &[Record]) -> io::Result<ObjectId> {
-    let bytes = encode_records(records, &[])?;
+fn store_shared(repo: &Repository, records: &[Record], version: u32) -> io::Result<ObjectId> {
+    let bytes = encode_records(records, &[], version)?;
     let id = ObjectId::from_bytes(bytes[bytes.len() - 20..].try_into().unwrap());
     let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
     temp.write_all(&bytes)?;
@@ -212,6 +212,7 @@ pub(super) fn encode_split(
     repo: &Repository,
     records: &[Record],
     base: Option<ObjectId>,
+    version: u32,
 ) -> io::Result<Vec<u8>> {
     validate_records(records)?;
     let mut delete = Bitmap::default();
@@ -240,10 +241,10 @@ pub(super) fn encode_split(
         delta.extend(new.cloned());
         id
     } else {
-        store_shared(repo, records)?
+        store_shared(repo, records, version)?
     };
     let mut link = id.as_bytes().to_vec();
     delete.write(&mut link);
     replace.write(&mut link);
-    encode_records(&delta, &[(b"link", &link)])
+    encode_records(&delta, &[(b"link", &link)], version)
 }

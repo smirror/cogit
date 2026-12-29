@@ -4,6 +4,7 @@ pub mod gc;
 pub mod graph;
 pub mod index;
 pub mod object;
+mod offset;
 pub mod pack;
 pub mod refs;
 pub mod repository;

@@ -4,7 +4,7 @@ Start with the [walkthrough](README.md#follow-the-file) if you want to see the b
 
 ## Source tours and experiments
 
-1. [Stat hints and cached trees](internals-index.md) → [split index](internals-split.md) → [sparse checkout](internals-sparse.md)
+1. [Stat hints and cached trees](internals-index.md) → [v4 path compression](internals-index.md#how-does-index-v4-compress-paths) → [split index](internals-split.md) → [sparse checkout](internals-sparse.md)
 2. [Myers, Patience and rename detection](internals-diff.md)
 3. [Best common ancestors, three-way merging and conflict stages](internals-merge.md)
 4. [Reflogs, packed references and annotated tags](internals-refs.md)
@@ -21,7 +21,7 @@ At `69ab6f9a02a07d0f338637a06dd2157dd8dd89f1` the single-path writer already reu
 
 | Step | Build and inspect | Compare with Git | Failure and cost to measure |
 | --- | --- | --- | --- |
-| 1 | Index v2/v3 stat hints, racy timestamps, cache-tree counts and IDs | `ls-files --debug`, `write-tree` | Same length and mtime must not hide a change; count checked bytes and tree writes |
+| 1 | Index v2–v4 names, stat hints, racy timestamps, cache-tree counts and IDs | `ls-files --debug`, `write-tree` | Same length and mtime must not hide a change; count checked bytes and tree writes |
 | 1b | `link`, shared index, delete/replace bitmaps and directory-level sparse checkout | `update-index --split-index`, `ls-files -t` | Missing base, late edits, skipped paths; overlay bytes vs full index |
 | 2 | Shortest edit paths, unique-line anchors, inferred moves | `diff --no-index`, `diff -M` | Repeated lines and ties; edit length, candidate count, memory |
 | 3 | Best common ancestors, merged line ranges, conflict stages | `merge-base --all`, `ls-files -u`, `write-tree` | Ambiguity, abort and resume; graph visits and line work |

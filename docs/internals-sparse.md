@@ -12,7 +12,8 @@ cogit track .
 cogit save base
 cogit sparse-checkout set keep
 test ! -e hide/b
-git --git-dir=.cogit --work-tree=. ls-files -t
+cogit ls-files -t
+test "$(cogit ls-files -t)" = "$(git --git-dir=.cogit --work-tree=. ls-files -t)"
 printf changed >keep/a
 cogit save visible
 test "$(git --git-dir=.cogit show HEAD:hide/b)" = B
