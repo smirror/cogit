@@ -59,12 +59,8 @@ impl Repository {
         apply: bool,
     ) -> io::Result<String> {
         use std::fmt::Write;
-        if self.reftable()? {
-            return Err(invalid(
-                "time-based expiry requires files reference storage",
-            ));
-        }
         let inspection = Maintenance::inspect(self)?;
+        let tables = self.reftable()?;
         let name = branch_log(self, spec)?;
         let tip = self.resolve_ref(&name)?;
         if tip.id.is_none() || (name != "HEAD" && tip.target() != name) {
@@ -92,6 +88,7 @@ impl Repository {
         let mut candidates = String::new();
         let mut keep = String::new();
         let mut count = 0;
+        let mut expired = Vec::new();
         for (i, e) in entries.iter().enumerate() {
             if let Some(reason) = cutoffs.reason(e, &live) {
                 let index = entries.len() - 1 - i;
@@ -102,12 +99,19 @@ impl Repository {
                 )
                 .unwrap();
                 count += 1;
-            } else {
+                if tables && apply {
+                    expired.push(i);
+                }
+            } else if !tables {
                 keep.push_str(e.raw);
             }
         }
         if apply && count != 0 {
-            rewrite::replace(self, &inspection, &name, roots, &data, &keep)?;
+            if tables {
+                reftable::expire(self, &inspection, &name, &data, &expired)?;
+            } else {
+                rewrite::replace(self, &inspection, &name, roots, &data, &keep)?;
+            }
         } else {
             inspection.recheck(self, &BTreeSet::new())?;
         }

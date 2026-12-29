@@ -83,6 +83,91 @@ fn collection_keeps_log_only_objects_and_local_shelves_without_changing_the_stac
     }
 }
 
+fn movements(hash: &str) -> Sandbox {
+    let s = fixture(hash);
+    let first = g(&s, &["rev-parse", "HEAD"]);
+    let second = g(
+        &s,
+        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other"],
+    );
+    for (date, tip) in [
+        (1100000000, &second),
+        (1100000001, &first),
+        (1100000002, &second),
+        (1100000003, &first),
+    ] {
+        success(
+            s.git()
+                .args(["update-ref", "-m", "move", "HEAD", tip])
+                .env("GIT_COMMITTER_DATE", format!("@{date} +0000")),
+        );
+    }
+    s
+}
+
+#[test]
+fn reftable_expiry_matches_native_cutoffs_and_survives_compaction() {
+    for hash in ["sha1", "sha256"] {
+        let s = movements(hash);
+        let native = movements(hash);
+        for (name, age, unreachable) in [
+            ("refs/heads/main", 1100000001, 0),
+            ("HEAD", 0, 1100000002),
+            ("HEAD", 1200000000, 0),
+        ] {
+            let before = tables(&s);
+            let tips = g(&s, &["show-ref"]);
+            let age_arg = format!("--expire={age}");
+            let lost_arg = format!("--expire-unreachable={unreachable}");
+            let mut args = vec!["reflog", "expire", name, &age_arg, &lost_arg];
+            let preview = c(&s, &args);
+            assert!(
+                preview.contains("dry-run:") && preview.contains("expire "),
+                "{preview}"
+            );
+            assert_eq!(tables(&s), before);
+            args.push("--apply");
+            assert_eq!(c(&s, &args), preview.replace("dry-run:", "apply:"));
+            assert_eq!(g(&s, &["show-ref"]), tips);
+            let git_cutoff = |n| {
+                if n == 0 {
+                    "never".to_owned()
+                } else {
+                    format!("@{n}")
+                }
+            };
+            g(
+                &native,
+                &[
+                    "reflog",
+                    "expire",
+                    &format!("--expire={}", git_cutoff(age)),
+                    &format!("--expire-unreachable={}", git_cutoff(unreachable)),
+                    name,
+                ],
+            );
+            for log in ["HEAD", "refs/heads/main"] {
+                let show = ["reflog", "show", "--format=%H %gs", log];
+                assert_eq!(g(&s, &show), g(&native, &show));
+            }
+            if age == 1200000000 {
+                assert!(c(&s, &["reflog", "HEAD"]).is_empty());
+                g(&s, &["reflog", "exists", "HEAD"]);
+                g(&native, &["reflog", "exists", "HEAD"]);
+            }
+            let unchanged = tables(&s);
+            assert!(c(&s, &args).contains("apply: 0 of"));
+            assert_eq!(tables(&s), unchanged);
+            c(&s, &["pack-refs", "--all"]);
+            g(&s, &["refs", "verify"]);
+            let show = ["reflog", "show", "--format=%H %gs", name];
+            assert_eq!(g(&s, &show), g(&native, &show));
+        }
+        c(&s, &["gc", "--apply"]);
+        g(&s, &["fsck", "--strict"]);
+    }
+}
+
 #[test]
 fn foreign_lock_or_unlisted_table_or_files_overlay_prevents_collection() {
     let s = fixture("sha256");
@@ -97,6 +182,10 @@ fn foreign_lock_or_unlisted_table_or_files_overlay_prevents_collection() {
         fs::write(&path, b"foreign").unwrap();
         let before = tables(&s);
         failure(s.cogit().args(["gc", "--apply"]));
+        failure(
+            s.cogit()
+                .args(["reflog", "expire", "HEAD", "--expire=1200000000", "--apply"]),
+        );
         assert_eq!(tables(&s), before);
         assert_eq!(fs::read(&path).unwrap(), b"foreign");
         fs::remove_file(path).unwrap();

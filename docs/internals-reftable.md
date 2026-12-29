@@ -44,7 +44,7 @@ The branch and HEAD share a tip but not a log. A deletion record (a *tombstone*)
 3. [Merge the records](../src/refs/reftable.rs) from oldest to newest. Under `tables.list.lock`, compare the expected ref chain, not just the final ID. Write the changed refs and logs at one new update number. [Publication](../src/refs/reftable/stack.rs) validates the prospective stack, syncs the new table and directory, rechecks the sources and replaces the manifest by rename. `pack-refs` also locks retiring tables and syncs the new manifest's directory before removing old tables.
 4. An interrupted write can leave an unlisted file, not a new live tip. Never add it to the list by hand. Stop writers, back up the **whole** repository, inspect locks and follow [recovery](recovery.md) for a pending worktree operation. Never remove a live lock. Restore a verified complete backup for missing or damaged listed tables. Older cogit versions cannot open this layout.
 
-Git can use block indexes to seek to a key. For clarity cogit scans the entire stack, including native indexed tables. With T tables, B stored bytes, D decoded bytes and N records, a snapshot costs O(T) table opens, O(B) read I/O, O(D + N log N) work for bounded keys and O(B + D) memory. An append writes a delta plus a new list but rechecks existing bytes. Compaction rewrites the live snapshot, trading write cost for fewer files. Limits: 64 KiB manifest, 64 MiB stored stack, 128 MiB decode budget and a single output block per section with 24-bit block lengths. Compact before hitting limits. Time-based log expiry still requires files storage.
+Git can use block indexes to seek to a key. For clarity cogit scans the entire stack, including native indexed tables. With T tables, B stored bytes, D decoded bytes and N records, a snapshot costs O(T) table opens, O(B) read I/O, O(D + N log N) work for bounded keys and O(B + D) memory. An append writes a delta plus a new list but rechecks existing bytes. Compaction rewrites the live snapshot, trading write cost for fewer files. Limits: 64 KiB manifest, 64 MiB stored stack, 128 MiB decode budget and a single output block per section with 24-bit block lengths. Compact before hitting limits. Time-based expiry shares the [files policy](internals-expiry.md), but publishes through the stack.
 
 ## Collect objects without compacting refs
 
@@ -60,6 +60,27 @@ cogit gc --apply
 cmp stack-before .cogit/reftable/tables.list
 g refs verify
 g fsck --strict
+```
+
+## Expire a log without moving its tip
+
+[Expiry](../src/refs/reflog/expire.rs) evaluates the strict cutoff against movement timestamps, not table creation times. Unlike deleting the oldest table, adding [tombstones](../src/refs/reftable.rs) for the selected `(name, update number)` keys cannot hide unrelated refs or logs. After taking the manifest lock, cogit compares the original log and rechecks the inventory before publication. For K deletions, a scan of the snapshot adds O(K log K) ordered insertions and one delta table, not K separate rewrites. Preview writes nothing. A later `pack-refs` can drop the masked records.
+
+Continue in the same disposable fixture. The cutoff below deliberately expires every remaining HEAD entry, not the branch log. This cannot be undone. Git stores an empty-log marker. `git reflog show HEAD` can fall back to the branch when no HEAD movements remain, so check existence separately from the actual HEAD log.
+
+```sh
+g() { git --git-dir=.cogit --work-tree=. "$@"; }
+tip=$(g rev-parse HEAD)
+branch=$(g reflog --format=%H main)
+cogit reflog expire HEAD --expire=9999999999 --dry-run
+cmp stack-before .cogit/reftable/tables.list
+cogit reflog expire HEAD --expire=9999999999 --apply
+cogit pack-refs --all
+g reflog exists HEAD
+test -z "$(cogit reflog HEAD)"
+test "$tip" = "$(g rev-parse HEAD)"
+test "$branch" = "$(g reflog --format=%H main)"
+g refs verify
 ```
 
 Run `cargo test --locked --test reftable_maintenance` for [both hashes, log-only roots, shelves and lock failures](../tests/reftable_maintenance.rs).

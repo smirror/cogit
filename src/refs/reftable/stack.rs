@@ -173,11 +173,22 @@ impl<'a> Writer<'a> {
     // manifest. A failure before rename leaves only an ignorable orphan. A
     // failure after rename never retires old data before the directory sync.
     pub(super) fn publish(
+        self,
+        bytes: Vec<u8>,
+        min: u64,
+        max: u64,
+        compact: bool,
+    ) -> io::Result<()> {
+        self.publish_checked(bytes, min, max, compact, |_| Ok(()))
+    }
+
+    pub(super) fn publish_checked(
         mut self,
         bytes: Vec<u8>,
         min: u64,
         max: u64,
         compact: bool,
+        recheck_inventory: impl FnOnce(&str) -> io::Result<()>,
     ) -> io::Result<()> {
         let repo = self.repo;
         let lock = &mut self.lock;
@@ -236,6 +247,7 @@ impl<'a> Writer<'a> {
         lock.dir.sync_all()?;
         lock.file.write_all(names.as_bytes())?;
         lock.file.sync_all()?;
+        recheck_inventory(&name)?;
         let current = fs::symlink_metadata(repo.git_dir().join("reftable"))?;
         let held = lock.dir.metadata()?;
         if (held.dev(), held.ino()) != (current.dev(), current.ino())
