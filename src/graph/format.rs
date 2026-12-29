@@ -1,9 +1,9 @@
-//! The single-file CGPH v1 layout. All integers in the file are big-endian.
+//! CGPH v1, either standalone or one layer of a chain. All integers in the file are big-endian.
 use super::{CommitGraph, Row};
 use crate::index::invalid;
 use crate::object::ObjectId;
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io;
 
 const NONE: u32 = 0x7000_0000;
@@ -22,16 +22,24 @@ fn fanout(ids: &[ObjectId]) -> Vec<u8> {
     counts.into_iter().flat_map(u32::to_be_bytes).collect()
 }
 
-pub(super) fn encode(graph: &CommitGraph, changed_paths: bool) -> io::Result<Vec<u8>> {
+pub(super) fn encode(
+    graph: &CommitGraph,
+    changed_paths: bool,
+    bases: &[ObjectId],
+    base_ids: &[ObjectId],
+) -> io::Result<Vec<u8>> {
     let ids: Vec<_> = graph.rows.keys().copied().collect();
-    let positions: HashMap<_, _> = ids
+    let positions: HashMap<_, _> = base_ids
         .iter()
+        .chain(&ids)
         .enumerate()
         .map(|(i, &id)| (id, i as u32))
         .collect();
     let mut oids = Vec::new();
     let mut data = Vec::new();
     let mut edges = Vec::new();
+    let mut dates = Vec::new();
+    let mut overflow = Vec::new();
     let mut index = Vec::new();
     // Bloom hash version, probe count, bits per entry.
     let mut filters: Vec<u8> = [1u32, 7, 10]
@@ -60,6 +68,15 @@ pub(super) fn encode(graph: &CommitGraph, changed_paths: bool) -> io::Result<Vec
             return Err(invalid("commit timestamp exceeds 34 bits"));
         }
         data.extend(((u64::from(row.generation) << 34) | row.time).to_be_bytes());
+        if let Some(date) = row.corrected {
+            let delta = date - row.time;
+            if delta < u64::from(EXTRA) {
+                dates.extend((delta as u32).to_be_bytes());
+            } else {
+                dates.extend((EXTRA | (overflow.len() / 8) as u32).to_be_bytes());
+                overflow.extend(delta.to_be_bytes());
+            }
+        }
         if changed_paths {
             filters.extend(&row.filter);
             index.extend(((filters.len() - 12) as u32).to_be_bytes());
@@ -72,11 +89,26 @@ pub(super) fn encode(graph: &CommitGraph, changed_paths: bool) -> io::Result<Vec
     if !edges.is_empty() {
         chunks.push((b"EDGE", edges));
     }
+    if !dates.is_empty() {
+        chunks.push((b"GDA2", dates));
+    }
+    if !overflow.is_empty() {
+        chunks.push((b"GDO2", overflow));
+    }
     if changed_paths {
         chunks.extend([(b"BIDX", index), (b"BDAT", filters)]);
     }
+    if !bases.is_empty() {
+        chunks.push((
+            b"BASE",
+            bases.iter().flat_map(|id| *id.as_bytes()).collect(),
+        ));
+    }
     let mut bytes = b"CGPH\x01\x01".to_vec();
-    bytes.extend([chunks.len() as u8, 0]);
+    bytes.extend([
+        chunks.len() as u8,
+        u8::try_from(bases.len()).map_err(|_| bad())?,
+    ]);
     chunks.push((&[0; 4], Vec::new()));
     let mut offset = 8 + 12 * chunks.len();
     for (name, body) in &chunks {
@@ -106,18 +138,21 @@ fn oid(bytes: &[u8]) -> ObjectId {
     ObjectId::from_bytes(bytes[..20].try_into().unwrap())
 }
 
-fn chunks(bytes: &[u8]) -> io::Result<HashMap<&[u8], &[u8]>> {
-    if bytes.len() < 28
-        || bytes.len() > LIMIT
-        || !bytes.starts_with(b"CGPH\x01\x01")
-        || bytes[7] != 0
+pub(super) fn check_digest(bytes: &[u8], id: ObjectId) -> io::Result<()> {
+    if !bytes.ends_with(id.as_bytes())
+        || Sha1::digest(&bytes[..bytes.len() - 20]).as_slice() != id.as_ref()
     {
+        return Err(invalid("commit-graph checksum mismatch"));
+    }
+    Ok(())
+}
+
+fn chunks(bytes: &[u8]) -> io::Result<HashMap<&[u8], &[u8]>> {
+    if bytes.len() < 28 || bytes.len() > LIMIT || !bytes.starts_with(b"CGPH\x01\x01") {
         return Err(bad());
     }
     let (body, digest) = bytes.split_at(bytes.len() - 20);
-    if Sha1::digest(body).as_slice() != digest {
-        return Err(invalid("commit-graph checksum mismatch"));
-    }
+    check_digest(bytes, oid(digest))?;
     let end = 8 + 12 * (usize::from(body[6]) + 1);
     let table = body.get(8..end).ok_or_else(bad)?.as_chunks::<12>().0;
     let offset = |entry: &[u8; 12]| {
@@ -131,16 +166,46 @@ fn chunks(bytes: &[u8]) -> io::Result<HashMap<&[u8], &[u8]>> {
     for [entry, next] in table.array_windows() {
         let name = &entry[..4];
         let chunk = body.get(offset(entry)?..offset(next)?).ok_or_else(bad)?;
-        if name == [0; 4] || name == b"BASE" || result.insert(name, chunk).is_some() {
+        if name == [0; 4] || result.insert(name, chunk).is_some() {
             return Err(bad());
         }
     }
     Ok(result)
 }
 
-pub(super) fn decode(bytes: &[u8]) -> io::Result<CommitGraph> {
+pub(super) fn bases(bytes: &[u8]) -> io::Result<Vec<ObjectId>> {
+    let chunks = chunks(bytes)?;
+    base_ids(&chunks, bytes[7])
+}
+
+fn base_ids(chunks: &HashMap<&[u8], &[u8]>, count: u8) -> io::Result<Vec<ObjectId>> {
+    let base = chunks.get(b"BASE".as_slice()).copied();
+    let bytes = base.unwrap_or_default();
+    if base.is_some() != (count != 0) || bytes.len() != 20 * usize::from(count) {
+        return Err(invalid("invalid commit-graph base count"));
+    }
+    Ok(bytes
+        .as_chunks::<20>()
+        .0
+        .iter()
+        .copied()
+        .map(ObjectId::from_bytes)
+        .collect())
+}
+
+// Positions are global (concatenated layer-local OIDL lists), while
+// EDGE offsets, Bloom indexes and generation overflow offsets are local.
+pub(super) fn decode(
+    bytes: &[u8],
+    bases: &[ObjectId],
+    positions: &mut Vec<ObjectId>,
+    graph: &mut CommitGraph,
+) -> io::Result<()> {
     let chunks = chunks(bytes)?;
     let chunk = |key: &[u8]| chunks.get(key).copied();
+    if base_ids(&chunks, bytes[7])? != bases {
+        return Err(invalid("invalid commit-graph base chain"));
+    }
     let oids = chunk(b"OIDL").ok_or_else(bad)?;
     let data = chunk(b"CDAT").ok_or_else(bad)?;
     let edges = chunk(b"EDGE").unwrap_or_default();
@@ -174,10 +239,17 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<CommitGraph> {
         }
         _ => return Err(bad()),
     };
-    let mut rows = BTreeMap::new();
+    let dates = chunk(b"GDA2");
+    let overflow = chunk(b"GDO2").unwrap_or_default();
+    if dates.is_some_and(|d| d.len() != 4 * n) || !overflow.len().is_multiple_of(8) {
+        return Err(bad());
+    }
+    let mut overflow_pos = 0;
+    positions.extend_from_slice(&ids);
+    let rows = &mut graph.rows;
     let mut edge = 0;
     let mut offset = 0;
-    let parent = |pos: u32| ids.get(pos as usize).copied().ok_or_else(bad);
+    let parent = |pos: u32| positions.get(pos as usize).copied().ok_or_else(bad);
     for (i, record) in data.as_chunks::<RECORD>().0.iter().enumerate() {
         let mut parents = Vec::new();
         let first = word(&record[20..]);
@@ -219,21 +291,47 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<CommitGraph> {
             bits.to_vec()
         };
         let packed = u64::from_be_bytes(record[28..].try_into().unwrap());
-        rows.insert(
-            ids[i],
-            Row {
-                tree: oid(record),
-                parents,
-                generation: (packed >> 34) as u32,
-                time: packed & ((1 << 34) - 1),
-                filter,
-            },
-        );
+        let time = packed & ((1 << 34) - 1);
+        let corrected = if let Some(dates) = dates {
+            let value = word(&dates[i * 4..]);
+            let delta = if value & EXTRA == 0 {
+                u64::from(value)
+            } else {
+                if (value & !EXTRA) as usize != overflow_pos / 8 {
+                    return Err(bad());
+                }
+                let bytes = overflow
+                    .get(overflow_pos..overflow_pos + 8)
+                    .ok_or_else(bad)?;
+                overflow_pos += 8;
+                u64::from_be_bytes(bytes.try_into().unwrap())
+            };
+            Some(time.checked_add(delta).ok_or_else(bad)?)
+        } else {
+            None
+        };
+        if rows
+            .insert(
+                ids[i],
+                Row {
+                    tree: oid(record),
+                    parents,
+                    generation: (packed >> 34) as u32,
+                    time,
+                    corrected,
+                    filter,
+                },
+            )
+            .is_some()
+        {
+            return Err(invalid("duplicate commit across graph layers"));
+        }
     }
-    if edge != edges.len() || offset != filters.len() {
+    if edge != edges.len() || offset != filters.len() || overflow_pos != overflow.len() {
         return Err(bad());
     }
-    for row in rows.values() {
+    for id in ids {
+        let row = &rows[&id];
         let expected = row
             .parents
             .iter()
@@ -244,6 +342,16 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<CommitGraph> {
         if row.generation != expected {
             return Err(invalid("invalid commit-graph generation"));
         }
+        if let Some(date) = row.corrected {
+            let mut expected = row.time.max(1);
+            for parent in &row.parents {
+                let prior = rows[parent].corrected.ok_or_else(bad)?;
+                expected = expected.max(prior.checked_add(1).ok_or_else(bad)?);
+            }
+            if date != expected {
+                return Err(invalid("invalid corrected commit date"));
+            }
+        }
     }
-    Ok(CommitGraph { rows })
+    Ok(())
 }

@@ -99,6 +99,12 @@ fn draw(start: ObjectId, mut nodes: HashMap<ObjectId, Commit>) -> io::Result<Vec
     Ok(out)
 }
 
+#[derive(Clone, clap::ValueEnum)]
+pub enum Split {
+    NoMerge,
+    Replace,
+}
+
 #[derive(clap::Subcommand)]
 pub enum GraphCommand {
     /// Rebuild from HEAD and all refs.
@@ -109,16 +115,33 @@ pub enum GraphCommand {
         /// Walk all reachable commits (the default and only mode).
         #[arg(long)]
         reachable: bool,
+        /// Append a layer, or use --split=replace to consolidate all reachable commits.
+        #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "no-merge")]
+        split: Option<Split>,
     },
     /// Compare the index with actual commits and changed paths.
-    Verify,
+    Verify {
+        /// Require a split chain rather than auto-detecting the layout.
+        #[arg(long)]
+        split: bool,
+    },
 }
 
 pub fn commit_graph(command: GraphCommand) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let n = match command {
-        GraphCommand::Write { changed_paths, .. } => CommitGraph::write(&repo, changed_paths)?,
-        GraphCommand::Verify => CommitGraph::verify(&repo)?,
+        GraphCommand::Write {
+            changed_paths,
+            split,
+            ..
+        } => match split {
+            Some(mode) => {
+                CommitGraph::write_split(&repo, changed_paths, matches!(mode, Split::Replace))?
+            }
+            None => CommitGraph::write(&repo, changed_paths)?,
+        },
+        GraphCommand::Verify { split: true } => CommitGraph::verify_split(&repo)?,
+        GraphCommand::Verify { split: false } => CommitGraph::verify(&repo)?,
     };
     Ok(format!("commit-graph: {n} commits\n").into_bytes())
 }
