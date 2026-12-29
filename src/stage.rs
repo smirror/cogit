@@ -1,5 +1,5 @@
 use crate::index::{self, invalid, Snapshot};
-use crate::object::blob::Blob;
+use crate::object::{blob::Blob, ObjectId};
 use crate::repository::Repository;
 use crate::workspace::{Movement, Workspace};
 use crate::{snapshot, work};
@@ -103,6 +103,58 @@ pub fn forget(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     ws.stage(next, "forget")
 }
 
+pub struct SavePlan {
+    pub tree: ObjectId,
+    pub next: Snapshot,
+    pub legacy: bool,
+}
+
+pub fn plan_save(
+    repo: &Repository,
+    tip: Option<ObjectId>,
+    index: &Snapshot,
+    paths: &[PathBuf],
+    index_only: bool,
+) -> io::Result<SavePlan> {
+    let (parent, verified) = snapshot::for_save(repo, tip)?;
+    if !parent.is_empty() && !repo.git_dir().join("index").try_exists()? {
+        return Err(invalid("missing index; refusing to record deletions"));
+    }
+    let legacy = index_only || has_picks(&parent, index);
+    if legacy {
+        if !paths.is_empty() || index.values().any(|entry| entry.intent) {
+            return Err(invalid("cannot mix picked content and tracking; review 'cogit diff --cached' and unpick first"));
+        }
+        if *index == parent {
+            return Err(invalid("nothing picked"));
+        }
+        let tree = snapshot::write_tree(repo, index)?;
+        return Ok(SavePlan {
+            tree,
+            next: index.clone(),
+            legacy,
+        });
+    }
+    let mut dirty = BTreeSet::new();
+    let (files, next) = prepare(repo, parent, index, paths, &mut dirty)?;
+    if dirty.is_empty() {
+        return Err(invalid(
+            "no tracked changes to save; use 'cogit track <path>' for new files",
+        ));
+    }
+    let tree = verified.write(repo, &files, &dirty)?;
+    Ok(SavePlan { tree, next, legacy })
+}
+
+fn mark_parents(dirty: &mut BTreeSet<Vec<u8>>, path: &[u8]) {
+    for (at, byte) in path.iter().enumerate().rev() {
+        if *byte == b'/' && !dirty.insert(path[..=at].to_vec()) {
+            return;
+        }
+    }
+    dirty.insert(Vec::new());
+}
+
 /// Build the commit from HEAD and the selected paths, and update just those
 /// entries in the index. Other tracked edits and pending registrations survive.
 pub fn prepare_save(
@@ -111,16 +163,35 @@ pub fn prepare_save(
     index: &Snapshot,
     inputs: &[PathBuf],
 ) -> io::Result<(Snapshot, Snapshot)> {
+    prepare(repo, head.clone(), index, inputs, &mut BTreeSet::new())
+}
+
+fn prepare(
+    repo: &Repository,
+    mut saved: Snapshot,
+    index: &Snapshot,
+    inputs: &[PathBuf],
+    dirty: &mut BTreeSet<Vec<u8>>,
+) -> io::Result<(Snapshot, Snapshot)> {
     let mut selected = BTreeSet::new();
     for prefix in selection(repo, inputs)? {
         let mut found = false;
-        for path in head
-            .keys()
-            .chain(index.keys())
-            .filter(|p| work::within(p, &prefix))
-        {
-            selected.insert(path);
-            found = true;
+        for map in [&saved, index] {
+            if map.contains_key(&prefix) {
+                selected.insert(prefix.clone());
+                found = true;
+            }
+            let mut dir = prefix.clone();
+            if !dir.is_empty() {
+                dir.push(b'/');
+            }
+            for (path, _) in map
+                .range(dir.clone()..)
+                .take_while(|(p, _)| p.starts_with(&dir))
+            {
+                selected.insert(path.clone());
+                found = true;
+            }
         }
         if !found && !prefix.is_empty() {
             return Err(invalid(format!(
@@ -129,13 +200,13 @@ pub fn prepare_save(
             )));
         }
     }
-    let mut saved = head.clone();
     let mut next = index.clone();
-    for path in selected {
+    for path in &selected {
         if let Some(entry) = index.get(path) {
             if let Some((current, blob)) = work::file(repo, path)? {
-                if head.get(path) != Some(&current) {
+                if saved.get(path) != Some(&current) {
                     repo.objects().write_blob(&blob)?;
+                    mark_parents(dirty, path);
                 }
                 saved.insert(path.clone(), current);
                 next.insert(path.clone(), current);
@@ -149,7 +220,9 @@ pub fn prepare_save(
             }
         }
         // Missing tracked file or a deliberate `forget`. Never read a forgotten file.
-        saved.remove(path);
+        if saved.remove(path).is_some() {
+            mark_parents(dirty, path);
+        }
         next.remove(path);
     }
     Ok((saved, next))

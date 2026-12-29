@@ -239,7 +239,7 @@ cargo test --locked --all-targets --all-features
 python3 scripts/check_readme.py
 ```
 
-Use the [testing guide](docs/testing.md) to run a single suite or find the tests for a specific behavior. The [reading list](docs/README.md#further-reading) covers Git formats and implementation tutorials.
+See [saving one path in a large repository](docs/save-cost.md) for measurements, trade-offs and a reproducible Git comparison. Use the [testing guide](docs/testing.md) to run a single suite or find the tests for a specific behavior. The [reading list](docs/README.md#further-reading) covers Git formats and implementation tutorials.
 
 ## License
 

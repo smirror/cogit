@@ -4,7 +4,7 @@ use crate::object::store::ObjectStore;
 use crate::object::tree::{Entry, Mode, Tree};
 use crate::object::{Object, ObjectId};
 use crate::repository::Repository;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 
 pub const MAX_DEPTH: usize = 128;
@@ -30,9 +30,42 @@ pub fn from_commit(repo: &Repository, id: ObjectId) -> io::Result<Snapshot> {
 }
 
 pub fn from_tree(repo: &Repository, tree: ObjectId) -> io::Result<Snapshot> {
+    expand(repo, tree, None)
+}
+
+/// Proofs are scoped to this save. Never trust an index ID in lieu of actually
+/// reading its object: even an unrelated loose file may have gone missing.
+#[derive(Default)]
+pub(crate) struct VerifiedTree {
+    dirs: BTreeMap<Vec<u8>, ObjectId>,
+    blobs: HashSet<ObjectId>,
+    empty: bool,
+}
+
+pub(crate) fn for_save(
+    repo: &Repository,
+    tip: Option<ObjectId>,
+) -> io::Result<(Snapshot, VerifiedTree)> {
+    let mut verified = VerifiedTree::default();
+    let Some(id) = tip else {
+        return Ok((Snapshot::new(), verified));
+    };
+    let Object::Commit(commit) = repo.objects().read(&id)? else {
+        return Err(invalid("expected commit"));
+    };
+    let files = expand(repo, commit.tree(), Some(&mut verified))?;
+    Ok((files, verified))
+}
+
+fn expand(
+    repo: &Repository,
+    tree: ObjectId,
+    mut verified: Option<&mut VerifiedTree>,
+) -> io::Result<Snapshot> {
     let store = repo.objects();
     let mut result = Snapshot::new();
     let mut pending = vec![(tree, Vec::new(), 0)];
+    let mut checks = Vec::new();
     while let Some((id, prefix, depth)) = pending.pop() {
         if depth >= MAX_DEPTH {
             return Err(invalid("tree nesting limit exceeded"));
@@ -40,6 +73,10 @@ pub fn from_tree(repo: &Repository, tree: ObjectId) -> io::Result<Snapshot> {
         let Object::Tree(tree) = store.read(&id)? else {
             return Err(invalid("expected tree"));
         };
+        if let Some(base) = verified.as_deref_mut() {
+            base.empty |= depth > 0 && tree.entries().is_empty();
+            base.dirs.insert(prefix.clone(), id);
+        }
         for entry in tree.entries() {
             let mut path = prefix.clone();
             path.extend(&entry.name);
@@ -47,7 +84,13 @@ pub fn from_tree(repo: &Repository, tree: ObjectId) -> io::Result<Snapshot> {
                 path.push(b'/');
                 pending.push((entry.id, path, depth + 1));
             } else {
-                store.read_blob(&entry.id)?;
+                if let Some(base) = verified.as_deref_mut() {
+                    if base.blobs.insert(entry.id) {
+                        checks.push(entry.id);
+                    }
+                } else {
+                    store.read_blob(&entry.id)?;
+                }
                 result.insert(
                     path,
                     Tracked {
@@ -60,7 +103,111 @@ pub fn from_tree(repo: &Repository, tree: ObjectId) -> io::Result<Snapshot> {
         }
     }
     validate(&result)?;
+    verify_blobs(&store, &checks)?;
     Ok(result)
+}
+
+/// Only independent, immutable object reads run concurrently. Join every
+/// worker before preparing a tree; no worker can publish the index or refs.
+fn verify_blobs(store: &ObjectStore, ids: &[ObjectId]) -> io::Result<()> {
+    // Conservative cutoff from the distinct-object screen in docs/save-cost.md.
+    // Avoid worker overhead for small or highly shared trees.
+    const WORKERS: usize = 2;
+    let check = |chunk: &[ObjectId]| -> io::Result<()> {
+        for id in chunk {
+            store.read_blob(id)?;
+        }
+        Ok(())
+    };
+    if ids.len() < 65_536 {
+        return check(ids);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(WORKERS);
+    if workers == 1 {
+        return check(ids);
+    }
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for chunk in ids.chunks(ids.len().div_ceil(workers)) {
+            jobs.push(std::thread::Builder::new().spawn_scoped(scope, move || check(chunk))?);
+        }
+        for job in jobs {
+            job.join()
+                .map_err(|_| invalid("object verifier stopped unexpectedly"))??;
+        }
+        Ok(())
+    })
+}
+
+impl VerifiedTree {
+    pub(crate) fn write(
+        mut self,
+        repo: &Repository,
+        files: &Snapshot,
+        dirty: &BTreeSet<Vec<u8>>,
+    ) -> io::Result<ObjectId> {
+        // A Git tree can include an empty subtree, which the old flat writer
+        // prunes. Do not accidentally preserve one below a reused directory.
+        if self.empty {
+            return write_tree(repo, files);
+        }
+        validate(files)?;
+        self.directory(&repo.objects(), files, dirty, &[], 0)
+    }
+
+    fn directory(
+        &mut self,
+        store: &ObjectStore,
+        files: &Snapshot,
+        dirty: &BTreeSet<Vec<u8>>,
+        prefix: &[u8],
+        depth: usize,
+    ) -> io::Result<ObjectId> {
+        if depth >= MAX_DEPTH {
+            return Err(invalid("tree nesting limit exceeded"));
+        }
+        if !dirty.contains(prefix) {
+            if let Some(id) = self.dirs.get(prefix) {
+                return Ok(*id);
+            }
+        }
+        let mut items = Vec::new();
+        let mut iter = files.range(prefix.to_vec()..);
+        while let Some((path, file)) = iter.next() {
+            let Some(relative) = path.strip_prefix(prefix) else {
+                break;
+            };
+            if let Some(slash) = relative.iter().position(|b| *b == b'/') {
+                let child = &path[..prefix.len() + slash + 1];
+                let id = self.directory(store, files, dirty, child, depth + 1)?;
+                items.push(Entry {
+                    name: relative[..slash].to_vec(),
+                    mode: Mode::Directory,
+                    id,
+                });
+                // Seek past the whole byte range "child/…". Its exclusive
+                // upper bound is "child0", not the next similar file name.
+                let mut end = child.to_vec();
+                *end.last_mut().unwrap() = b'/' + 1;
+                iter = files.range(end..);
+            } else {
+                if file.intent {
+                    return Err(invalid("unexpected intent in saved tree"));
+                }
+                if self.blobs.insert(file.id) {
+                    store.read_blob(&file.id)?;
+                }
+                items.push(Entry {
+                    name: relative.to_vec(),
+                    mode: file.mode,
+                    id: file.id,
+                });
+            }
+        }
+        store.write(&Object::Tree(Tree::new(items)?))
+    }
 }
 
 pub fn write_tree(repo: &Repository, entries: &Snapshot) -> io::Result<ObjectId> {
