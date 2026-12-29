@@ -3,8 +3,6 @@ use super::*;
 use rustix::fs::{open, OFlags};
 use std::io::Read;
 
-const NO_BASE: ObjectId = ObjectId::from_bytes([0; 20]);
-
 fn shared_bytes(repo: &Repository, id: ObjectId) -> io::Result<Vec<u8>> {
     let path = repo.git_dir().join(format!("sharedindex.{id}"));
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
@@ -20,25 +18,26 @@ fn shared_bytes(repo: &Repository, id: ObjectId) -> io::Result<Vec<u8>> {
 }
 
 fn shared(repo: &Repository, id: ObjectId) -> io::Result<Vec<Record>> {
-    if id == NO_BASE {
+    if repo.hash_kind().check(id)?.is_zero() {
         return Ok(Vec::new());
     }
     let bytes = shared_bytes(repo, id)?;
     // parse checks the contents against the trailer; also bind it to the link.
-    let parsed = parse(&bytes)?;
+    let parsed = parse(repo.hash_kind(), &bytes)?;
     if parsed.sparse {
         return Err(invalid(directories::SPLIT_ERROR));
     }
-    if !bytes.ends_with(id.as_bytes()) || parsed.link.is_some() {
+    if parsed.checksum != id || parsed.link.is_some() {
         return Err(invalid("misnamed or nested shared index"));
     }
-    validate_records(&parsed.records)?;
+    validate_records(repo.hash_kind(), &parsed.records)?;
     Ok(parsed.records)
 }
 
 fn store_shared(repo: &Repository, records: &[Record], version: u32) -> io::Result<ObjectId> {
-    let bytes = encode_records(records, &[], version)?;
-    let id = ObjectId::from_bytes(bytes[bytes.len() - 20..].try_into().unwrap());
+    let hash = repo.hash_kind();
+    let bytes = encode_records(hash, records, &[], version)?;
+    let id = hash.from_slice(&bytes[bytes.len() - hash.len()..])?;
     let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
     temp.write_all(&bytes)?;
     temp.as_file().sync_all()?;
@@ -167,12 +166,16 @@ fn key(record: &Record) -> (&[u8], u8) {
 
 pub(super) fn expand(
     repo: &Repository,
-    mut link: &[u8],
+    link: &[u8],
     mut delta: Vec<Record>,
 ) -> io::Result<(Vec<Record>, ObjectId)> {
-    let id = ObjectId::from_bytes(take(&mut link)?);
-    if id == NO_BASE && link.is_empty() {
-        validate_records(&delta)?;
+    let hash = repo.hash_kind();
+    let (raw, mut link) = link
+        .split_at_checked(hash.len())
+        .ok_or_else(|| invalid("truncated split index link"))?;
+    let id = hash.from_slice(raw)?;
+    if id.is_zero() && link.is_empty() {
+        validate_records(hash, &delta)?;
         return Ok((delta, id));
     }
     let base = shared(repo, id)?;
@@ -207,7 +210,7 @@ pub(super) fn expand(
         result.push(record);
     }
     result.extend(additions);
-    validate_records(&result)?;
+    validate_records(hash, &result)?;
     Ok((result, id))
 }
 
@@ -217,7 +220,7 @@ pub(super) fn encode_split(
     base: Option<ObjectId>,
     version: u32,
 ) -> io::Result<Vec<u8>> {
-    validate_records(records)?;
+    validate_records(repo.hash_kind(), records)?;
     let mut delete = Bitmap::default();
     let mut replace = Bitmap::default();
     let mut delta = Vec::new();
@@ -249,5 +252,5 @@ pub(super) fn encode_split(
     let mut link = id.as_bytes().to_vec();
     delete.write(&mut link);
     replace.write(&mut link);
-    encode_records(&delta, &[(b"link", &link)], version)
+    encode_records(repo.hash_kind(), &delta, &[(b"link", &link)], version)
 }

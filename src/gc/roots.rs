@@ -8,10 +8,6 @@ fn bad() -> io::Error {
     invalid("invalid or unsupported GC root record")
 }
 
-fn oid(s: &str) -> io::Result<ObjectId> {
-    s.parse().map_err(|_| bad())
-}
-
 fn reference(roots: &mut Roots, name: &str, id: ObjectId) -> io::Result<()> {
     let backup = name.strip_prefix("refs/cogit/backup/");
     if backup.is_some_and(|expected| expected != id.to_string()) {
@@ -28,10 +24,10 @@ fn packed(repo: &Repository, roots: &mut Roots) -> io::Result<()> {
     let mut lines = text.lines().filter(|l| !l.starts_with('#')).peekable();
     while let Some(line) = lines.next() {
         let (raw, name) = line.split_once(' ').ok_or_else(bad)?;
-        let id = oid(raw)?;
+        let id = repo.hash_kind().parse(raw)?;
         reference(roots, name, id)?;
         if let Some(line) = lines.next_if(|l| l.starts_with('^')) {
-            let target = oid(&line[1..])?;
+            let target = repo.hash_kind().parse(&line[1..])?;
             if repo.peel(id, repo.objects().read(&id)?)?.0 != target || target == id {
                 return Err(bad());
             }
@@ -58,7 +54,7 @@ fn count(bytes: &[u8]) -> io::Result<usize> {
         .map_err(|_| bad())
 }
 
-fn cache_tree(mut data: &[u8], roots: &mut Roots) -> io::Result<()> {
+fn cache_tree(repo: &Repository, mut data: &[u8], roots: &mut Roots) -> io::Result<()> {
     let mut nodes = 1usize;
     let mut root = true;
     while nodes != 0 {
@@ -73,7 +69,8 @@ fn cache_tree(mut data: &[u8], roots: &mut Roots) -> io::Result<()> {
             .ok_or_else(bad)?;
         if entries != b"-1" {
             count(entries)?;
-            let id = ObjectId::from_bytes(take(&mut data, 20)?.try_into().unwrap());
+            let hash = repo.hash_kind();
+            let id = hash.from_slice(take(&mut data, hash.len())?)?;
             roots.insert((id, Some("tree")));
         }
     }
@@ -87,7 +84,7 @@ fn index_roots(repo: &Repository, bytes: &[u8], shared: bool, roots: &mut Roots)
     let (entries, tree) = index::for_collection(repo, bytes, shared)?;
     roots.extend(entries.iter().map(|e| (e.id, Some(e.mode.kind()))));
     if let Some(data) = tree {
-        cache_tree(&data, roots)?;
+        cache_tree(repo, &data, roots)?;
     }
     Ok(())
 }
@@ -122,8 +119,8 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
     }
     let layers = files
         .keys()
-        .filter_map(|p| super::inventory::layer_id(p))
-        .map(oid)
+        .filter_map(|p| super::inventory::layer_id(p, repo.hash_kind().hex_len()))
+        .map(|id| repo.hash_kind().parse(id))
         .collect::<io::Result<Vec<_>>>()?;
     if files.contains_key("objects/info/commit-graph")
         || files.contains_key("objects/info/commit-graphs/commit-graph-chain")
@@ -146,7 +143,7 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
             }
         } else if let Some(id) = path.strip_prefix("sharedindex.") {
             let bytes = fs::read(repo.git_dir().join(path))?;
-            if !bytes.ends_with(oid(id)?.as_bytes()) {
+            if !bytes.ends_with(repo.hash_kind().parse(id)?.as_bytes()) {
                 return Err(bad());
             }
             index_roots(repo, &bytes, true, &mut roots)?;

@@ -38,7 +38,7 @@ In the [local labs](internals.md), look for files that appear **after** initiali
 
 Most commands search upward from the current directory for the nearest `.cogit`. An incomplete inner repository is an error: cogit will not silently operate on an outer one. Run `cogit init` only where you want a new repository root.
 
-cogit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. It also supports version 1 with `extensions.refStorage=reftable`. SHA-256, other extensions, external includes, and continued configuration lines are rejected rather than guessed. Use a single local filesystem that supports hard links and rename.
+cogit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. For [SHA-256](internals-hash.md), use `cogit init --object-format=sha256` in a fresh directory. Git format 1 requires `extensions.objectFormat=sha256`, `extensions.refStorage=reftable` or both. Other extensions, external includes and continued configuration lines are rejected rather than guessed. If the configuration of a populated repository is missing, restore a matching backup rather than guessing its format. Use a single local filesystem that supports hard links and rename.
 
 To inspect this repository with Git, use `git --git-dir=.cogit --work-tree=. <command>` from the practice root. Plain `git` may find a different `.git` in a parent directory.
 

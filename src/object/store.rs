@@ -1,4 +1,4 @@
-use super::{digest, invalid as invalid_object, Object};
+use super::{invalid as invalid_object, HashKind, Object};
 use crate::object::blob::Blob;
 use crate::object::id::ObjectId;
 use flate2::bufread::ZlibDecoder;
@@ -19,13 +19,23 @@ static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Debug)]
 pub struct ObjectStore {
     root: PathBuf,
+    hash: HashKind,
     midx: crate::pack::midx::Cache,
 }
 
 impl ObjectStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self::with_hash(root, HashKind::Sha1)
+    }
+
+    pub fn hash_kind(&self) -> HashKind {
+        self.hash
+    }
+
+    pub fn with_hash(root: impl Into<PathBuf>, hash: HashKind) -> Self {
         Self {
             root: root.into(),
+            hash,
             midx: Default::default(),
         }
     }
@@ -42,6 +52,7 @@ impl ObjectStore {
     }
 
     pub fn write(&self, object: &Object) -> io::Result<ObjectId> {
+        object.check_format(self.hash)?;
         if object.size() as u64 > MAX_OBJECT_SIZE {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -52,7 +63,7 @@ impl ObjectStore {
     }
 
     fn write_raw(&self, raw: &[u8]) -> io::Result<ObjectId> {
-        let object_id = digest(raw);
+        let object_id = self.hash.digest(raw);
         let path = self.path_for(&object_id);
         let parent = path
             .parent()
@@ -92,7 +103,7 @@ impl ObjectStore {
     }
 
     pub fn read(&self, object_id: &ObjectId) -> io::Result<Object> {
-        Object::decode(self.read_raw(object_id)?)
+        Object::decode(self.read_raw(object_id)?, self.hash)
     }
 
     /// Verified canonical `<type> <size>\0<body>` bytes, without parsing or
@@ -107,6 +118,7 @@ impl ObjectStore {
     }
 
     pub(crate) fn read_loose_raw(&self, object_id: &ObjectId) -> io::Result<Vec<u8>> {
+        self.hash.check(*object_id)?;
         let path = self.path_for(object_id);
         require_directory(&self.root)?;
         require_directory(
@@ -137,7 +149,7 @@ impl ObjectStore {
             return Err(invalid_object("object has trailing compressed data"));
         }
 
-        if digest(&raw) != *object_id {
+        if self.hash.digest(&raw) != *object_id {
             return Err(invalid_object(
                 "loose object does not match its requested ID",
             ));

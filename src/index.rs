@@ -1,9 +1,8 @@
 //! Git index v2/v3/v4. Separate physical records (stat, flags, stages) from the
 //! logical stage-zero map used in commits and old operation journals.
 use crate::object::tree::Mode;
-use crate::object::ObjectId;
+use crate::object::{HashKind, ObjectId};
 use crate::repository::Repository;
-use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -73,8 +72,8 @@ fn mode_bits(mode: Mode) -> u32 {
     }
 }
 
-#[derive(Default)]
 struct Parsed {
+    checksum: ObjectId,
     sparse: bool,
     version: u32,
     unknown_extension: bool,
@@ -98,19 +97,28 @@ pub fn validate_path(path: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
-fn validate_entry(path: &[u8], file: Tracked) -> io::Result<()> {
+fn validate_entry(hash: HashKind, path: &[u8], file: Tracked) -> io::Result<()> {
     validate_path(path)?;
-    if file.intent && file.id != crate::object::blob::Blob::new(Vec::new()).object_id() {
+    hash.check(file.id)?;
+    if file.intent && file.id != crate::object::blob::Blob::new(Vec::new()).object_id_for(hash) {
         return Err(invalid("intent-to-add requires the empty blob ID"));
     }
-    if file.mode == Mode::Directory || file.id.as_bytes() == &[0; 20] {
+    if file.mode == Mode::Directory || file.id.is_zero() {
         return Err(invalid("invalid index mode or null object ID"));
     }
     Ok(())
 }
+/// Validate a logical snapshot not yet bound to a repository.
 pub fn validate(entries: &Snapshot) -> io::Result<()> {
+    match entries.values().next() {
+        Some(first) => validate_for(first.id.kind(), entries),
+        None => Ok(()),
+    }
+}
+
+pub fn validate_for(hash: HashKind, entries: &Snapshot) -> io::Result<()> {
     for (path, file) in entries {
-        validate_entry(path, *file)?;
+        validate_entry(hash, path, *file)?;
         for (i, &b) in path.iter().enumerate() {
             if b == b'/' && entries.contains_key(&path[..i]) {
                 return Err(invalid("file/directory conflict in index"));
@@ -120,10 +128,10 @@ pub fn validate(entries: &Snapshot) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_records(records: &[Record]) -> io::Result<()> {
+fn validate_records(hash: HashKind, records: &[Record]) -> io::Result<()> {
     let mut prev: Option<&Record> = None;
     for r in records {
-        validate_entry(&r.path, r.file)?;
+        validate_entry(hash, &r.path, r.file)?;
         if r.stage > 3 || (r.stage != 0 && (r.file.intent || r.skip)) || (r.file.intent && r.skip) {
             return Err(invalid("invalid index stage or extended flags"));
         }
@@ -155,23 +163,33 @@ fn number(bytes: &[u8]) -> u32 {
 
 // Split indexes may start with nameless replacements. Validate path order
 // only after resolving their names against the shared base.
-fn parse(bytes: &[u8]) -> io::Result<Parsed> {
-    if bytes.len() < 32 || &bytes[..4] != b"DIRC" || !matches!(number(&bytes[4..]), 2..=4) {
+fn parse(hash: HashKind, bytes: &[u8]) -> io::Result<Parsed> {
+    if bytes.len() < 12 + hash.len()
+        || &bytes[..4] != b"DIRC"
+        || !matches!(number(&bytes[4..]), 2..=4)
+    {
         return Err(invalid("expected a Git index v2, v3 or v4 header"));
     }
     let version = number(&bytes[4..]);
-    let (data, checksum) = bytes.split_at(bytes.len() - 20);
-    if &Sha1::digest(data)[..] != checksum {
+    let (data, trailer) = bytes.split_at(bytes.len() - hash.len());
+    let checksum = hash.digest(data);
+    if checksum.as_bytes() != trailer {
         return Err(invalid("index checksum mismatch"));
     }
     let mut parsed = Parsed {
+        checksum,
         version,
-        ..Parsed::default()
+        sparse: false,
+        unknown_extension: false,
+        records: Vec::new(),
+        link: None,
+        tree: None,
     };
     let mut names = names::Names::new(version);
     let mut rest = &data[12..];
+    let flags_at = 40 + hash.len();
     for _ in 0..number(&data[8..]) {
-        if rest.len() < 64 {
+        if rest.len() < flags_at + 4 {
             return Err(invalid("truncated index entry"));
         }
         let mode = match number(&rest[24..]) {
@@ -180,11 +198,12 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
             0o100755 => Mode::Executable,
             _ => return Err(invalid("unsupported index mode")),
         };
-        let id = ObjectId::from_bytes(rest[40..60].try_into().unwrap());
-        let flags = u16::from_be_bytes([rest[60], rest[61]]);
+        let id = hash.from_slice(&rest[40..flags_at])?;
+        let words = &rest[flags_at..];
+        let flags = u16::from_be_bytes([words[0], words[1]]);
         let extended = flags & EXTENDED != 0;
         let extra = if extended {
-            u16::from_be_bytes([rest[62], rest[63]])
+            u16::from_be_bytes([words[2], words[3]])
         } else {
             0
         };
@@ -193,7 +212,7 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
         {
             return Err(invalid("unsupported index flags"));
         }
-        let offset = if extended { 64 } else { 62 };
+        let offset = flags_at + if extended { 4 } else { 2 };
         let previous = parsed.records.last().map_or(&[][..], |r| r.path.as_slice());
         let (path, size) = names.read(rest, offset, flags, previous)?;
         parsed.records.push(Record {
@@ -251,6 +270,7 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
 }
 
 fn encode_records(
+    hash: HashKind,
     records: &[Record],
     extensions: &[(&[u8; 4], &[u8])],
     requested: u32,
@@ -273,7 +293,7 @@ fn encode_records(
         let start = out.len();
         out.extend(record.stat);
         out[start + 24..start + 28].copy_from_slice(&mode_bits(record.file.mode).to_be_bytes());
-        out.extend(record.file.id.as_bytes());
+        out.extend(hash.check(record.file.id)?.as_bytes());
         let (flags, extra) = record.flags();
         out.extend(flags.to_be_bytes());
         if extra != 0 {
@@ -291,7 +311,7 @@ fn encode_records(
         );
         out.extend(*data);
     }
-    out.extend(Sha1::digest(&out));
+    out.extend(hash.digest(&out).as_bytes());
     Ok(out)
 }
 fn logical(records: Vec<Record>) -> io::Result<Snapshot> {
@@ -302,22 +322,32 @@ fn logical(records: Vec<Record>) -> io::Result<Snapshot> {
     }
     Ok(records.into_iter().map(|r| (r.path, r.file)).collect())
 }
-/// Self-contained stage-zero snapshots used in journals are never overlays.
+/// Decode a legacy SHA-1 snapshot. The index header does not declare a hash.
 pub fn decode(bytes: &[u8]) -> io::Result<Snapshot> {
-    let p = parse(bytes)?;
+    decode_for(HashKind::Sha1, bytes)
+}
+
+/// Self-contained stage-zero snapshots used in journals are never overlays.
+pub fn decode_for(hash: HashKind, bytes: &[u8]) -> io::Result<Snapshot> {
+    let p = parse(hash, bytes)?;
     if p.sparse || p.link.is_some() || p.records.iter().any(|r| r.skip) {
         return Err(invalid("expected a standalone index snapshot"));
     }
-    validate_records(&p.records)?;
+    validate_records(hash, &p.records)?;
     logical(p.records)
 }
+/// Encode a legacy SHA-1 snapshot.
 pub fn encode(entries: &Snapshot) -> io::Result<Vec<u8>> {
-    validate(entries)?;
+    encode_for(HashKind::Sha1, entries)
+}
+
+pub fn encode_for(hash: HashKind, entries: &Snapshot) -> io::Result<Vec<u8>> {
+    validate_for(hash, entries)?;
     let records = entries
         .iter()
         .map(|(p, f)| Record::new(p, *f, 0))
         .collect::<Vec<_>>();
-    encode_records(&records, &[], 2)
+    encode_records(hash, &records, &[], 2)
 }
 
 #[derive(Default)]
@@ -353,16 +383,13 @@ impl Loaded {
         stamp: Option<std::time::SystemTime>,
         shared: bool,
     ) -> io::Result<Self> {
-        let p = parse(bytes)?;
+        let p = parse(repo.hash_kind(), bytes)?;
         if shared && p.sparse {
             return Err(invalid(directories::SPLIT_ERROR));
         }
         if shared && p.link.is_some() {
             return Err(invalid("nested shared index"));
         }
-        let checksum = Some(ObjectId::from_bytes(
-            bytes[bytes.len() - 20..].try_into().unwrap(),
-        ));
         let (records, base) = if let Some(link) = p.link {
             let (records, id) = split::expand(repo, &link, p.records)?;
             (records, Some(id))
@@ -375,7 +402,7 @@ impl Loaded {
         } else {
             (records, None)
         };
-        validate_records(&records)?;
+        validate_records(repo.hash_kind(), &records)?;
         Ok(Self {
             directories,
             version: p.version,
@@ -383,7 +410,7 @@ impl Loaded {
             records,
             base,
             stamp,
-            checksum,
+            checksum: Some(p.checksum),
             tree: p.tree,
         })
     }
@@ -415,7 +442,12 @@ impl Loaded {
         if self.directories.is_some() {
             extensions.push((b"sdir", &[]));
         }
-        encode_records(&self.physical(), &extensions, self.version)
+        encode_records(
+            repo.hash_kind(),
+            &self.physical(),
+            &extensions,
+            self.version,
+        )
     }
 }
 /// Report the logical stage count but walk physical roots, including trees
@@ -507,7 +539,7 @@ pub fn replace_stages(repo: &Repository, expected: &Stages, next: &Stages) -> io
         .iter()
         .map(|((p, s), f)| Record::new(p, *f, *s))
         .collect();
-    validate_records(&state.records)?;
+    validate_records(repo.hash_kind(), &state.records)?;
     state.tree = None;
     lock.commit(state.checksum, &state.serialise(repo)?)
 }
@@ -545,12 +577,17 @@ impl<'a> IndexLock<'a> {
         Ok(())
     }
     pub fn publish(self, expected: &Snapshot, entries: &Snapshot) -> io::Result<()> {
-        validate(entries)?;
+        validate_for(self.repo.hash_kind(), entries)?;
         let mut state = Loaded::load(self.repo)?;
         if !state.matches(expected) {
             return Err(invalid("index changed; retry"));
         }
-        state.tree = cache::invalidate(state.tree.as_deref(), expected, entries);
+        state.tree = cache::invalidate(
+            self.repo.hash_kind(),
+            state.tree.as_deref(),
+            expected,
+            entries,
+        );
         let mut previous = state.records.into_iter().peekable();
         state.records = Vec::with_capacity(entries.len());
         for (path, file) in entries {
@@ -603,7 +640,7 @@ pub fn set_split(repo: &Repository, enabled: bool) -> io::Result<()> {
     let bytes = if enabled {
         split::encode_split(repo, &state.records, None, state.version)?
     } else {
-        encode_records(&state.records, &[], state.version)?
+        encode_records(repo.hash_kind(), &state.records, &[], state.version)?
     };
     lock.commit(state.checksum, &bytes)
 }

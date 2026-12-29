@@ -1,4 +1,4 @@
-use super::id::{ObjectId, OBJECT_ID_LEN};
+use super::id::{HashKind, ObjectId};
 use super::invalid;
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -78,7 +78,7 @@ impl Tree {
             if !names.insert(name) {
                 return Err(invalid("duplicate tree entry name"));
             }
-            if entry.id.as_bytes() == &[0; OBJECT_ID_LEN] {
+            if entry.id.is_zero() || entry.id.kind() != entries[0].id.kind() {
                 return Err(invalid("null tree entry ID"));
             }
         }
@@ -107,7 +107,11 @@ impl Tree {
         bytes
     }
 
-    pub fn decode(mut input: &[u8]) -> io::Result<Self> {
+    pub fn decode(input: &[u8]) -> io::Result<Self> {
+        Self::decode_for(input, HashKind::Sha1)
+    }
+
+    pub fn decode_for(mut input: &[u8], hash: HashKind) -> io::Result<Self> {
         let mut entries = Vec::new();
         while !input.is_empty() {
             let end = input
@@ -121,12 +125,12 @@ impl Tree {
                 .ok_or_else(|| invalid("missing entry name"))?
                 .to_vec();
             let (oid, rest) = input[end + 1..]
-                .split_first_chunk::<OBJECT_ID_LEN>()
+                .split_at_checked(hash.len())
                 .ok_or_else(|| invalid("truncated tree entry ID"))?;
             entries.push(Entry {
                 mode,
                 name,
-                id: ObjectId::from_bytes(*oid),
+                id: hash.from_slice(oid)?,
             });
             input = rest;
         }

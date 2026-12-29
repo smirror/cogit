@@ -51,7 +51,7 @@ cogit update-ref refs/heads/rescue "$old" 00000000000000000000000000000000000000
 cogit show rescue
 ```
 
-The forty zeroes require `rescue` to be absent. See [conditional ref updates](history.md#update-a-ref-conditionally).
+The forty zeroes require `rescue` to be absent in this default SHA-1 example. Use 64 zeroes for SHA-256. See [conditional ref updates](history.md#update-a-ref-conditionally).
 
 ## When an edit is refused
 

@@ -50,7 +50,6 @@ fn range(name: &str) -> io::Result<(u64, u64)> {
     Ok(bounds)
 }
 
-#[derive(Default)]
 pub(super) struct Stack {
     names: String,
     bytes: Vec<Vec<u8>>,
@@ -60,9 +59,19 @@ pub(super) struct Stack {
 }
 
 impl Stack {
+    fn empty(hash: HashKind) -> Self {
+        Self {
+            names: String::new(),
+            bytes: Vec::new(),
+            records: Records::new(hash),
+            min: 0,
+            max: 0,
+        }
+    }
+
     pub fn read(repo: &Repository) -> io::Result<Self> {
         let names = list(repo)?;
-        let mut stack = Self::default();
+        let mut stack = Self::empty(repo.hash_kind());
         let mut budget = DECODE_LIMIT;
         let mut remaining = STACK_LIMIT;
         for name in names.lines() {
@@ -179,7 +188,7 @@ impl<'a> Writer<'a> {
         // Don't publish a stack we cannot read back, including decode limits.
         let mut budget = DECODE_LIMIT;
         let mut remaining = STACK_LIMIT;
-        let mut verify = Records::default();
+        let mut verify = Records::new(repo.hash_kind());
         if !compact {
             for raw in &self.base.bytes {
                 remaining -= raw.len();
@@ -253,10 +262,10 @@ pub(crate) fn init(repo: &Repository) -> io::Result<()> {
     let lock = RefLock::lock_path(repo, LIST, false)?;
     let writer = Writer {
         repo,
-        base: Stack::default(),
+        base: Stack::empty(repo.hash_kind()),
         lock,
     };
-    let mut records = Records::default();
+    let mut records = Records::new(repo.hash_kind());
     records.refs.insert(
         "HEAD".into(),
         (1, Some(Value::Symbolic("refs/heads/main".into()))),

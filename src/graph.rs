@@ -59,14 +59,20 @@ fn order<'a>(
 ) -> io::Result<Vec<ObjectId>> {
     let mut children = HashMap::<_, usize>::new();
     let mut parents = HashMap::new();
-    let mut order = Vec::new();
+    let mut order = Vec::<ObjectId>::new();
     for (id, links) in nodes {
+        if let Some(first) = order.first() {
+            first.kind().check(id)?;
+        }
         order.push(id);
         if parents.insert(id, links).is_some() {
             return Err(invalid("duplicate graph node"));
         }
-        for p in links.iter().filter(|p| !in_base(p)) {
-            *children.entry(*p).or_default() += 1;
+        for p in links {
+            id.kind().check(*p)?;
+            if !in_base(p) {
+                *children.entry(*p).or_default() += 1;
+            }
         }
     }
     order.retain(|id| !children.contains_key(id));
@@ -207,6 +213,12 @@ impl CommitGraph {
         ancestor: ObjectId,
         descendant: ObjectId,
     ) -> io::Result<Ancestry> {
+        let hash = repo.hash_kind();
+        hash.check(ancestor)?;
+        hash.check(descendant)?;
+        if let Some(id) = self.rows.keys().next() {
+            hash.check(*id)?;
+        }
         let store = repo.objects();
         let target = self.generation(ancestor);
         let mut result = Ancestry::default();
@@ -263,6 +275,7 @@ pub fn is_ancestor(
 
 /// Exact check on a Bloom positive, or the entire unindexed path query.
 pub fn path_changed(repo: &Repository, current: &Commit, path: &[u8]) -> io::Result<bool> {
+    repo.hash_kind().check(current.tree())?;
     let store = repo.objects();
     let before = match current.parents().first() {
         Some(&id) => {

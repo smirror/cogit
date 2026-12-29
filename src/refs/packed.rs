@@ -9,9 +9,11 @@ const LIMIT: u64 = 16 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Packed(BTreeMap<String, (ObjectId, Option<ObjectId>)>);
 
-fn oid(raw: &str) -> io::Result<ObjectId> {
-    let id: ObjectId = raw.parse().map_err(|_| invalid("invalid packed-refs ID"))?;
-    if id.as_bytes() == &[0; 20] || raw != id.to_string() {
+fn oid(hash: HashKind, raw: &str) -> io::Result<ObjectId> {
+    let id = hash
+        .parse(raw)
+        .map_err(|_| invalid("invalid packed-refs ID"))?;
+    if id.is_zero() || raw != id.to_string() {
         return Err(invalid("invalid packed-refs ID"));
     }
     Ok(id)
@@ -50,6 +52,7 @@ impl Packed {
         if data.len() as u64 > LIMIT || !data.ends_with('\n') || data.contains('\r') {
             return Err(invalid("oversized or incomplete packed-refs"));
         }
+        let hash = repo.hash_kind();
         let mut entries = BTreeMap::new();
         let mut lines = data.lines().peekable();
         let mut sorted = false;
@@ -80,9 +83,12 @@ impl Packed {
             }
             let peeled = lines
                 .next_if(|l| l.starts_with('^'))
-                .map(|l| oid(&l[1..]))
+                .map(|l| oid(hash, &l[1..]))
                 .transpose()?;
-            if entries.insert(name.into(), (oid(id)?, peeled)).is_some() {
+            if entries
+                .insert(name.into(), (oid(hash, id)?, peeled))
+                .is_some()
+            {
                 return Err(invalid("duplicate packed-refs entry"));
             }
         }
@@ -235,7 +241,7 @@ impl Repository {
                     continue;
                 }
                 Ok(line) => {
-                    let id = oid(&line)?;
+                    let id = oid(self.hash_kind(), &line)?;
                     check_unlocked(self, &name)?;
                     prune.push((name.clone(), line));
                     id

@@ -1,4 +1,3 @@
-use cogit::object::store::ObjectStore;
 use cogit::object::tree::{Entry, Mode, Tree};
 use cogit::object::{Object, ObjectId};
 use cogit::repository::Repository;
@@ -17,7 +16,7 @@ pub fn ls_tree(revision: &str, nul: bool) -> io::Result<Vec<u8>> {
 }
 
 pub fn mk_tree(nul: bool) -> io::Result<ObjectId> {
-    let store = ObjectStore::new(Repository::discover(".")?.git_dir().join("objects"));
+    let store = Repository::discover(".")?.objects();
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input)?;
     let delimiter = if nul { 0 } else { b'\n' };

@@ -1,15 +1,15 @@
 //! CGPH v1, either standalone or one layer of a chain. All integers in the file are big-endian.
 use super::{CommitGraph, Row};
 use crate::index::invalid;
-use crate::object::ObjectId;
-use sha1::{Digest, Sha1};
+use crate::object::{HashKind, ObjectId};
 use std::collections::HashMap;
 use std::io;
 
 const NONE: u32 = 0x7000_0000;
 const EXTRA: u32 = 0x8000_0000;
-const RECORD: usize = 36;
 pub(super) const LIMIT: usize = 128 * 1024 * 1024;
+
+type Chunks<'a> = HashMap<&'a [u8], &'a [u8]>;
 
 fn fanout(ids: &[ObjectId]) -> Vec<u8> {
     let mut counts = [0u32; 256];
@@ -23,11 +23,15 @@ fn fanout(ids: &[ObjectId]) -> Vec<u8> {
 }
 
 pub(super) fn encode(
+    hash: HashKind,
     graph: &CommitGraph,
     changed_paths: bool,
     bases: &[ObjectId],
     base_ids: &[ObjectId],
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(ObjectId, Vec<u8>)> {
+    for &id in bases.iter().chain(base_ids) {
+        hash.check(id)?;
+    }
     let ids: Vec<_> = graph.rows.keys().copied().collect();
     let positions: HashMap<_, _> = base_ids
         .iter()
@@ -35,6 +39,7 @@ pub(super) fn encode(
         .enumerate()
         .map(|(i, &id)| (id, i as u32))
         .collect();
+    let position = |p: &ObjectId| positions.get(p).copied().ok_or_else(bad);
     let mut oids = Vec::new();
     let mut data = Vec::new();
     let mut edges = Vec::new();
@@ -47,17 +52,17 @@ pub(super) fn encode(
         .flat_map(u32::to_be_bytes)
         .collect();
     for (id, row) in &graph.rows {
-        oids.extend(id.as_bytes());
-        data.extend(row.tree.as_bytes());
-        let first = row.parents.first().map_or(NONE, |p| positions[p]);
+        oids.extend_from_slice(hash.check(*id)?.as_bytes());
+        data.extend_from_slice(hash.check(row.tree)?.as_bytes());
+        let first = row.parents.first().map_or(Ok(NONE), position)?;
         let second = match row.parents.as_slice() {
             [] | [_] => NONE,
-            [_, p] => positions[p],
+            [_, p] => position(p)?,
             [_, rest @ ..] => {
                 let start = EXTRA | (edges.len() / 4) as u32;
                 for (i, p) in rest.iter().enumerate() {
                     let last = if i + 1 == rest.len() { EXTRA } else { 0 };
-                    edges.extend((positions[p] | last).to_be_bytes());
+                    edges.extend((position(p)? | last).to_be_bytes());
                 }
                 start
             }
@@ -101,11 +106,12 @@ pub(super) fn encode(
     if !bases.is_empty() {
         chunks.push((
             b"BASE",
-            bases.iter().flat_map(|id| *id.as_bytes()).collect(),
+            bases.iter().flat_map(|id| id.as_bytes()).copied().collect(),
         ));
     }
-    let mut bytes = b"CGPH\x01\x01".to_vec();
+    let mut bytes = b"CGPH\x01".to_vec();
     bytes.extend([
+        hash.version(),
         chunks.len() as u8,
         u8::try_from(bases.len()).map_err(|_| bad())?,
     ]);
@@ -116,14 +122,15 @@ pub(super) fn encode(
         bytes.extend((offset as u64).to_be_bytes());
         offset += body.len();
     }
-    if offset + 20 > LIMIT {
+    if offset + hash.len() > LIMIT {
         return Err(invalid("commit-graph too large"));
     }
     for (_, body) in chunks {
         bytes.extend(body);
     }
-    bytes.extend(Sha1::digest(&bytes));
-    Ok(bytes)
+    let id = hash.digest(&bytes);
+    bytes.extend_from_slice(id.as_bytes());
+    Ok((id, bytes))
 }
 
 fn bad() -> io::Error {
@@ -134,25 +141,30 @@ fn bad() -> io::Error {
 fn word(bytes: &[u8]) -> u32 {
     u32::from_be_bytes(bytes[..4].try_into().unwrap())
 }
-fn oid(bytes: &[u8]) -> ObjectId {
-    ObjectId::from_bytes(bytes[..20].try_into().unwrap())
-}
 
-pub(super) fn check_digest(bytes: &[u8], id: ObjectId) -> io::Result<()> {
-    if !bytes.ends_with(id.as_bytes())
-        || Sha1::digest(&bytes[..bytes.len() - 20]).as_slice() != id.as_ref()
-    {
-        return Err(invalid("commit-graph checksum mismatch"));
+pub(super) fn check_version(hash: HashKind, bytes: &[u8]) -> io::Result<()> {
+    if !bytes.starts_with(b"CGPH\x01") || bytes.get(5) != Some(&hash.version()) {
+        return Err(bad());
     }
     Ok(())
 }
 
-fn chunks(bytes: &[u8]) -> io::Result<HashMap<&[u8], &[u8]>> {
-    if bytes.len() < 28 || bytes.len() > LIMIT || !bytes.starts_with(b"CGPH\x01\x01") {
+pub(super) fn digest(hash: HashKind, bytes: &[u8]) -> io::Result<ObjectId> {
+    check_version(hash, bytes)?;
+    if bytes.len() < 8 + hash.len() || bytes.len() > LIMIT {
         return Err(bad());
     }
-    let (body, digest) = bytes.split_at(bytes.len() - 20);
-    check_digest(bytes, oid(digest))?;
+    let (body, trailer) = bytes.split_at(bytes.len() - hash.len());
+    let id = hash.digest(body);
+    if id.as_bytes() != trailer {
+        return Err(invalid("commit-graph checksum mismatch"));
+    }
+    Ok(id)
+}
+
+fn chunks(hash: HashKind, bytes: &[u8]) -> io::Result<(ObjectId, Chunks<'_>)> {
+    let id = digest(hash, bytes)?;
+    let body = &bytes[..bytes.len() - hash.len()];
     let end = 8 + 12 * (usize::from(body[6]) + 1);
     let table = body.get(8..end).ok_or_else(bad)?.as_chunks::<12>().0;
     let offset = |entry: &[u8; 12]| {
@@ -170,57 +182,57 @@ fn chunks(bytes: &[u8]) -> io::Result<HashMap<&[u8], &[u8]>> {
             return Err(bad());
         }
     }
-    Ok(result)
+    Ok((id, result))
 }
 
-pub(super) fn bases(bytes: &[u8]) -> io::Result<Vec<ObjectId>> {
-    let chunks = chunks(bytes)?;
-    base_ids(&chunks, bytes[7])
+pub(super) fn bases(hash: HashKind, bytes: &[u8]) -> io::Result<Vec<ObjectId>> {
+    let (_, chunks) = chunks(hash, bytes)?;
+    base_ids(hash, &chunks, bytes[7])
 }
 
-fn base_ids(chunks: &HashMap<&[u8], &[u8]>, count: u8) -> io::Result<Vec<ObjectId>> {
+fn base_ids(hash: HashKind, chunks: &Chunks<'_>, count: u8) -> io::Result<Vec<ObjectId>> {
     let base = chunks.get(b"BASE".as_slice()).copied();
     let bytes = base.unwrap_or_default();
-    if base.is_some() != (count != 0) || bytes.len() != 20 * usize::from(count) {
+    if base.is_some() != (count != 0) || bytes.len() != hash.len() * usize::from(count) {
         return Err(invalid("invalid commit-graph base count"));
     }
-    Ok(bytes
-        .as_chunks::<20>()
-        .0
-        .iter()
-        .copied()
-        .map(ObjectId::from_bytes)
-        .collect())
+    bytes
+        .chunks_exact(hash.len())
+        .map(|raw| hash.from_slice(raw))
+        .collect()
 }
 
 // Positions are global (concatenated layer-local OIDL lists), while
 // EDGE offsets, Bloom indexes and generation overflow offsets are local.
 pub(super) fn decode(
+    hash: HashKind,
     bytes: &[u8],
     bases: &[ObjectId],
     positions: &mut Vec<ObjectId>,
     graph: &mut CommitGraph,
-) -> io::Result<()> {
-    let chunks = chunks(bytes)?;
+) -> io::Result<ObjectId> {
+    let (digest, chunks) = chunks(hash, bytes)?;
     let chunk = |key: &[u8]| chunks.get(key).copied();
-    if base_ids(&chunks, bytes[7])? != bases {
+    if base_ids(hash, &chunks, bytes[7])? != bases {
         return Err(invalid("invalid commit-graph base chain"));
     }
     let oids = chunk(b"OIDL").ok_or_else(bad)?;
     let data = chunk(b"CDAT").ok_or_else(bad)?;
     let edges = chunk(b"EDGE").unwrap_or_default();
-    let n = oids.len() / 20;
-    if n == 0 || oids.len() != n * 20 || data.len() != n * RECORD || !edges.len().is_multiple_of(4)
+    let width = hash.len();
+    let record_size = width + 16; // Tree ID, two parent positions, generation/time.
+    let n = oids.len() / width;
+    if n == 0
+        || oids.len() != n * width
+        || data.len() != n * record_size
+        || !edges.len().is_multiple_of(4)
     {
         return Err(bad());
     }
-    let ids: Vec<_> = oids
-        .as_chunks::<20>()
-        .0
-        .iter()
-        .copied()
-        .map(ObjectId::from_bytes)
-        .collect();
+    let ids = oids
+        .chunks_exact(width)
+        .map(|raw| hash.from_slice(raw))
+        .collect::<io::Result<Vec<_>>>()?;
     if ids.windows(2).any(|pair| pair[0] >= pair[1])
         || chunk(b"OIDF") != Some(fanout(&ids).as_slice())
     {
@@ -250,10 +262,11 @@ pub(super) fn decode(
     let mut edge = 0;
     let mut offset = 0;
     let parent = |pos: u32| positions.get(pos as usize).copied().ok_or_else(bad);
-    for (i, record) in data.as_chunks::<RECORD>().0.iter().enumerate() {
+    for (i, record) in data.chunks_exact(record_size).enumerate() {
+        let (tree, fields) = record.split_at(width);
         let mut parents = Vec::new();
-        let first = word(&record[20..]);
-        let second = word(&record[24..]);
+        let first = word(fields);
+        let second = word(&fields[4..]);
         if first != NONE {
             parents.push(parent(first)?);
         }
@@ -290,7 +303,7 @@ pub(super) fn decode(
             offset = end;
             bits.to_vec()
         };
-        let packed = u64::from_be_bytes(record[28..].try_into().unwrap());
+        let packed = u64::from_be_bytes(fields[8..].try_into().unwrap());
         let time = packed & ((1 << 34) - 1);
         let corrected = if let Some(dates) = dates {
             let value = word(&dates[i * 4..]);
@@ -314,7 +327,7 @@ pub(super) fn decode(
             .insert(
                 ids[i],
                 Row {
-                    tree: oid(record),
+                    tree: hash.from_slice(tree)?,
                     parents,
                     generation: (packed >> 34) as u32,
                     time,
@@ -353,5 +366,5 @@ pub(super) fn decode(
             }
         }
     }
-    Ok(())
+    Ok(digest)
 }

@@ -87,11 +87,13 @@ pub fn failure(cmd: &mut Command) {
 
 #[allow(dead_code)] // Only tests simulating interrupted publication need this.
 pub fn interrupt_before_cursor(s: &Sandbox, before: &[u8], after: &[u8]) {
-    use sha1::{Digest, Sha1};
+    let hash = cogit::repository::Repository::discover(&s.work)
+        .unwrap()
+        .hash_kind();
     let dir = s.work.join(".cogit");
     let cursor = dir.join("operations");
     let decode = |bytes: &[u8]| {
-        serde_json::from_slice::<serde_json::Value>(&bytes[..bytes.len() - 20]).unwrap()
+        serde_json::from_slice::<serde_json::Value>(&bytes[..bytes.len() - hash.len()]).unwrap()
     };
     let next = decode(after);
     let id = next["undo"]
@@ -112,7 +114,7 @@ pub fn interrupt_before_cursor(s: &Sandbox, before: &[u8], after: &[u8]) {
     details["transition"] = serde_json::json!([decode(before), next]);
     record.truncate(offset);
     serde_json::to_writer(&mut record, &details).unwrap();
-    record.extend(Sha1::digest(&record));
+    record.extend(hash.digest(&record).as_bytes());
     fs::write(dir.join("worktree-recovery"), record).unwrap();
     fs::write(cursor, before).unwrap();
 }

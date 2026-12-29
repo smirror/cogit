@@ -1,15 +1,18 @@
-//! Single-file Git MIDX v1, SHA-1. No base indexes or bitmap extensions.
+//! Single-file Git MIDX v1. No base indexes or bitmap extensions.
 use super::{Index, Location};
-use crate::pack::{digest, invalid, ObjectId, MAX_COUNT, MAX_PACK, MAX_PAIRS};
+use crate::pack::{invalid, HashKind, ObjectId, MAX_COUNT, MAX_PACK, MAX_PAIRS};
 use std::collections::BTreeMap;
 use std::io;
 
 // Leave room for .pack instead of .idx.
 const MAX_NAME: usize = 254;
-// Allow an indirect 64-bit offset for every object and 1,024 names.
-pub(super) const LIMIT: usize = 36 * MAX_COUNT + (MAX_NAME + 1) * MAX_PAIRS + 2048;
-const HEADER: &[u8] = b"MIDX\x01\x01";
+const HEADER: &[u8] = b"MIDX\x01";
 const INDIRECT: u32 = 1 << 31;
+
+// Allow an indirect 64-bit offset for every object and 1,024 names.
+pub(super) fn limit(kind: HashKind) -> usize {
+    (kind.len() + 16) * MAX_COUNT + (MAX_NAME + 1) * MAX_PAIRS + 2048
+}
 
 fn bad() -> io::Error {
     invalid("invalid or unsupported multi-pack-index")
@@ -35,7 +38,11 @@ fn fanout(ids: impl Iterator<Item = ObjectId>) -> [u32; 256] {
     counts
 }
 
-pub(super) fn encode(names: &[String], rows: &BTreeMap<ObjectId, Location>) -> Vec<u8> {
+pub(super) fn encode(
+    names: &[String],
+    rows: &BTreeMap<ObjectId, Location>,
+    kind: HashKind,
+) -> Vec<u8> {
     let mut packs = Vec::new();
     for name in names {
         packs.extend(name.as_bytes());
@@ -62,7 +69,7 @@ pub(super) fn encode(names: &[String], rows: &BTreeMap<ObjectId, Location>) -> V
         (&[0; 4], Vec::new()),
     ];
     let mut bytes = HEADER.to_vec();
-    bytes.extend([4, 0]);
+    bytes.extend([kind.version(), 4, 0]);
     bytes.extend((names.len() as u32).to_be_bytes());
     let mut offset = 12 + chunks.len() * 12;
     for (key, data) in &chunks {
@@ -73,7 +80,7 @@ pub(super) fn encode(names: &[String], rows: &BTreeMap<ObjectId, Location>) -> V
     for (_, data) in chunks {
         bytes.extend(data);
     }
-    bytes.extend(digest(&bytes).as_bytes());
+    bytes.extend(kind.digest(&bytes).as_bytes());
     bytes
 }
 
@@ -86,12 +93,18 @@ fn wide(bytes: &[u8]) -> io::Result<usize> {
     usize::try_from(u64::from_be_bytes(bytes.try_into().unwrap())).map_err(|_| bad())
 }
 
-pub(super) fn decode(bytes: &[u8]) -> io::Result<Index> {
-    if bytes.len() < 32 || bytes.len() > LIMIT || !bytes.starts_with(HEADER) || bytes[7] != 0 {
+pub(super) fn decode(bytes: &[u8], kind: HashKind) -> io::Result<Index> {
+    let width = kind.len();
+    if bytes.len() < 12 + width
+        || bytes.len() > limit(kind)
+        || !bytes.starts_with(HEADER)
+        || bytes[5] != kind.version()
+        || bytes[7] != 0
+    {
         return Err(bad());
     }
-    let (body, checksum) = bytes.split_at(bytes.len() - 20);
-    if digest(body).as_bytes() != checksum {
+    let (body, checksum) = bytes.split_at(bytes.len() - width);
+    if kind.digest(body).as_bytes() != checksum {
         return Err(invalid("bad multi-pack-index checksum"));
     }
     let count = word(&body[8..]) as usize;
@@ -120,11 +133,11 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<Index> {
     let ids = required(b"OIDL")?;
     let offsets = required(b"OOFF")?;
     let large = chunks.remove(b"LOFF".as_slice()).unwrap_or_default();
-    let n = ids.len() / 20;
+    let n = ids.len() / width;
     if !chunks.is_empty()
         || counts.len() != 1024
         || !(1..=MAX_COUNT).contains(&n)
-        || ids.len() != n * 20
+        || ids.len() != n * width
         || offsets.len() != n * 8
         || !large.len().is_multiple_of(8)
         || large.len() > n * 8
@@ -151,13 +164,8 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<Index> {
     }
     let mut rows = Vec::with_capacity(n);
     let mut used = vec![false; large.len() / 8];
-    for (oid, loc) in ids
-        .as_chunks::<20>()
-        .0
-        .iter()
-        .zip(offsets.as_chunks::<8>().0)
-    {
-        let id = ObjectId::from_bytes(*oid);
+    for (oid, loc) in ids.chunks_exact(width).zip(offsets.as_chunks::<8>().0) {
+        let id = kind.from_slice(oid)?;
         let pack = word(loc) as usize;
         let raw = word(&loc[4..]);
         let offset = if raw & INDIRECT == 0 {
@@ -170,7 +178,7 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<Index> {
             used[slot] = true;
             wide(&large[8 * slot..8 * slot + 8])?
         };
-        if pack >= count || !(12..MAX_PACK - 20).contains(&offset) {
+        if pack >= count || !(12..MAX_PACK - width).contains(&offset) {
             return Err(bad());
         }
         rows.push((id, Location { pack, offset }));

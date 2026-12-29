@@ -4,7 +4,7 @@ mod packed;
 mod reflog;
 pub(crate) mod reftable;
 use crate::object::store::ObjectStore;
-use crate::object::{Object, ObjectId};
+use crate::object::{HashKind, Object, ObjectId};
 use crate::repository::Repository;
 use packed::{Packed, Removal};
 use reflog::{HeadLogs, Logs};
@@ -151,10 +151,15 @@ fn read_loose(repo: &Repository, name: &str) -> io::Result<String> {
     if line.ends_with('\n') {
         line.pop();
     }
+    // Recovery can compare raw values without resolving the chain.
+    if !line.starts_with("ref: ") && line.len() != repo.hash_kind().hex_len() {
+        return Err(invalid(format!("invalid object ID in {name}")));
+    }
     Ok(line)
 }
 
 fn resolve_with(
+    hash: HashKind,
     name: &str,
     mut lookup: impl FnMut(&str) -> io::Result<Option<String>>,
 ) -> io::Result<ResolvedRef> {
@@ -175,10 +180,10 @@ fn resolve_with(
             chain.push(next.to_owned());
             continue;
         }
-        let id: ObjectId = line
-            .parse()
+        let id = hash
+            .parse(&line)
             .map_err(|_| invalid(format!("invalid object ID in {current}")))?;
-        if id.as_bytes() == &[0; 20] {
+        if id.is_zero() {
             return Err(invalid("null object ID in ref"));
         }
         return Ok(ResolvedRef {
@@ -190,7 +195,7 @@ fn resolve_with(
 
 impl Repository {
     pub fn objects(&self) -> ObjectStore {
-        ObjectStore::new(self.git_dir().join("objects"))
+        ObjectStore::with_hash(self.git_dir().join("objects"), self.hash_kind())
     }
 
     /// Resolve symbolic chains. Only absence allows a fallback to packed-refs.
@@ -198,7 +203,7 @@ impl Repository {
         if self.reftable()? {
             return reftable::resolve(self, name);
         }
-        resolve_with(name, |n| loose_value(self, n))
+        resolve_with(self.hash_kind(), name, |n| loose_value(self, n))
     }
 
     /// Resolve short names only when a branch and a tag cannot be confused.
@@ -212,7 +217,7 @@ impl Repository {
         let id = if let Some((name, suffix)) = selector {
             self.reflog_revision(name, suffix)?
         } else if let Ok(id) = spec.parse::<ObjectId>() {
-            id
+            self.hash_kind().check(id)?
         } else {
             let resolved = if spec == "HEAD" || spec.starts_with("refs/") {
                 self.resolve_ref(spec)?
@@ -297,6 +302,10 @@ impl Repository {
         new: ObjectId,
         expected: Option<ObjectId>,
     ) -> io::Result<()> {
+        self.hash_kind().check(new)?;
+        if let Some(old) = expected {
+            self.hash_kind().check(old)?;
+        }
         let before = self.resolve_ref(name)?;
         if before.id != expected {
             return Err(changed());
@@ -307,6 +316,9 @@ impl Repository {
     /// Require the same entire symbolic chain as the caller read, even if two
     /// branches happen to point to the same commit.
     pub fn update_resolved(&self, before: &ResolvedRef, new: ObjectId) -> io::Result<()> {
+        if let Some(old) = before.id {
+            self.hash_kind().check(old)?;
+        }
         let object = self.objects().read(&new)?;
         if before
             .chain
@@ -473,14 +485,16 @@ impl<'a> Transaction<'a> {
                             return Err(invalid("invalid symbolic ref change"));
                         }
                     } else {
-                        let id = value.parse().map_err(|_| invalid("invalid new ref ID"))?;
+                        let id = repo
+                            .hash_kind()
+                            .parse(value)
+                            .map_err(|_| invalid("invalid new ref ID"))?;
                         repo.check_tip(name, id)?;
                     }
                 } else {
-                    let id = old
-                        .as_deref()
-                        .unwrap()
-                        .parse()
+                    let id = repo
+                        .hash_kind()
+                        .parse(old.as_deref().unwrap())
                         .map_err(|_| invalid("invalid old ref ID"))?;
                     repo.check_tip(name, id)?;
                     deleted.push(name.as_str());
@@ -725,6 +739,7 @@ impl<'a> LockedHead<'a> {
     }
 
     pub fn advance(&mut self, id: ObjectId) -> io::Result<()> {
+        self.repo.hash_kind().check(id)?;
         if self.table.is_some() {
             return self.publish_table(
                 self.head.target(),
@@ -749,7 +764,7 @@ impl<'a> LockedHead<'a> {
     /// Establish a durable name before changing the index or the branch tip.
     /// Repeating an edit of the same commit can reuse its exact backup only.
     pub fn back_up_tip(&mut self, repo: &Repository, head: &ResolvedRef) -> io::Result<()> {
-        let old = head.local_tip()?;
+        let old = self.repo.hash_kind().check(head.local_tip()?)?;
         check_counterpart(repo, head.target())?;
         let name = format!("refs/cogit/backup/{old}");
         if self.table.is_some() {

@@ -8,8 +8,6 @@ use crate::object::commit::Signature;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const ZERO: ObjectId = ObjectId::from_bytes([0; 20]);
-
 pub(super) fn identity() -> io::Result<Signature> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -27,16 +25,16 @@ pub(super) fn identity() -> io::Result<Signature> {
     Signature::new(name.trim(), email.trim(), &date)
 }
 
-fn effective<'a>(values: &'a Values, mut name: &'a str) -> io::Result<ObjectId> {
+fn effective<'a>(hash: HashKind, values: &'a Values, mut name: &'a str) -> io::Result<ObjectId> {
     for _ in 0..MAX_DEPTH {
         match values
             .get(name)
             .ok_or_else(|| invalid("missing symbolic ref target"))?
         {
-            None => return Ok(ZERO),
+            None => return Ok(hash.zero()),
             Some(value) => match value.strip_prefix("ref: ") {
                 Some(target) => name = target,
-                None => return value.parse().map_err(|_| invalid("invalid ref ID")),
+                None => return hash.parse(value).map_err(|_| invalid("invalid ref ID")),
             },
         }
     }
@@ -61,13 +59,41 @@ impl Logs {
         Ok(())
     }
 
+    // Never extend a log containing IDs from a different object format.
+    // Only inspect the two ID fields; native messages need not be UTF-8.
+    fn check_append(file: &File, hash: HashKind) -> io::Result<()> {
+        use std::io::{BufRead, BufReader};
+        Self::validate_file(file)?;
+        let mut log = BufReader::new(file.take(LIMIT + 1));
+        let mut line = Vec::new();
+        let mut remaining = LIMIT;
+        loop {
+            line.clear();
+            let len = log.read_until(b'\n', &mut line)?;
+            if len == 0 {
+                return Ok(());
+            }
+            if len as u64 > remaining || !line.ends_with(b"\n") {
+                return Err(invalid("invalid or oversized reflog"));
+            }
+            remaining -= len as u64;
+            let mut fields = line.splitn(3, |&b| b == b' ');
+            for _ in 0..2 {
+                let id = fields.next().unwrap_or_default();
+                if id.len() != hash.hex_len() || !id.iter().all(u8::is_ascii_hexdigit) {
+                    return Err(invalid("invalid reflog ID"));
+                }
+            }
+        }
+    }
+
     // Checkout publishes the index before the ref. Catch unsafe paths before
     // the worktree journal starts, without creating a log for a read lock.
     pub(super) fn preflight(repo: &Repository, name: &str) -> io::Result<()> {
         validate(name)?;
         let path = format!("logs/{name}");
         match regular(repo, &path) {
-            Ok(file) => Self::validate_file(&file)?,
+            Ok(file) => Self::check_append(&file, repo.hash_kind())?,
             Err(e) if e.kind() == ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
@@ -86,7 +112,7 @@ impl Logs {
             | OFlags::NONBLOCK
             | OFlags::NOFOLLOW;
         let file = File::from(openat(dir, leaf, flags, Mode::from_raw_mode(0o666))?);
-        Self::validate_file(&file)?;
+        Self::check_append(&file, repo.hash_kind())?;
         #[cfg(target_vendor = "apple")]
         exact_component(&file, leaf)?;
         Ok(file)
@@ -104,8 +130,8 @@ impl Logs {
         if before != after {
             let who = identity()?;
             for (name, old) in before {
-                let from = effective(before, name)?;
-                let to = effective(after, name)?;
+                let from = effective(repo.hash_kind(), before, name)?;
+                let to = effective(repo.hash_kind(), after, name)?;
                 if from == to && old == &after[name] {
                     continue;
                 }
@@ -150,6 +176,7 @@ fn append_line(mut file: &File, line: &str) -> io::Result<()> {
 /// Checkout can publish either HEAD alone or the entire symbolic chain. All
 /// members of that chain share the same effective old and new IDs.
 pub(super) struct HeadLogs {
+    hash: HashKind,
     who: Signature,
     files: Vec<File>,
 }
@@ -161,7 +188,11 @@ impl HeadLogs {
             .iter()
             .map(|name| Logs::open(repo, name))
             .collect::<io::Result<_>>()?;
-        Ok(Self { who, files })
+        Ok(Self {
+            hash: repo.hash_kind(),
+            who,
+            files,
+        })
     }
 
     pub(super) fn append(
@@ -176,8 +207,8 @@ impl HeadLogs {
         }
         let line = format!(
             "{} {} {}\t{message}\n",
-            from.unwrap_or(ZERO),
-            to.unwrap_or(ZERO),
+            from.unwrap_or_else(|| self.hash.zero()),
+            to.unwrap_or_else(|| self.hash.zero()),
             self.who.as_str()
         );
         let files = if switch {
@@ -236,7 +267,7 @@ struct Entry<'a> {
     raw: &'a str,
 }
 
-fn parse(data: &str) -> io::Result<Vec<Entry<'_>>> {
+fn parse(hash: HashKind, data: &str) -> io::Result<Vec<Entry<'_>>> {
     let bad = || invalid("invalid or oversized reflog");
     if data.len() as u64 > LIMIT || (!data.is_empty() && !data.ends_with('\n')) {
         return Err(bad());
@@ -247,8 +278,8 @@ fn parse(data: &str) -> io::Result<Vec<Entry<'_>>> {
             let (old, rest) = line.split_once(' ').ok_or_else(bad)?;
             let (new, rest) = rest.split_once(' ').ok_or_else(bad)?;
             let (who, message) = rest.split_once('\t').unwrap_or((rest, ""));
-            let old = old.parse::<ObjectId>().map_err(|_| bad())?;
-            let new = new.parse::<ObjectId>().map_err(|_| bad())?;
+            let old = hash.parse(old).map_err(|_| bad())?;
+            let new = hash.parse(new).map_err(|_| bad())?;
             crate::object::tag::parse_signature(who)?;
             let seconds = who
                 .rsplit(' ')
@@ -256,7 +287,7 @@ fn parse(data: &str) -> io::Result<Vec<Entry<'_>>> {
                 .ok_or_else(bad)?
                 .parse()
                 .map_err(|_| bad())?;
-            if (old == ZERO && new == ZERO) || message.chars().any(char::is_control) {
+            if (old.is_zero() && new.is_zero()) || message.chars().any(char::is_control) {
                 return Err(bad());
             }
             Ok(Entry {
@@ -277,7 +308,7 @@ impl Repository {
         use std::fmt::Write;
         let data = read_log(self, &log_name(spec)?)?;
         let mut out = String::new();
-        for (i, entry) in parse(&data)?.iter().rev().enumerate() {
+        for (i, entry) in parse(self.hash_kind(), &data)?.iter().rev().enumerate() {
             writeln!(out, "{} {spec}@{{{i}}}: {}", entry.new, entry.message).unwrap();
         }
         Ok(out)
@@ -286,10 +317,10 @@ impl Repository {
     pub(crate) fn reflog_ids(&self, name: &str) -> io::Result<Vec<ObjectId>> {
         validate(name)?;
         let data = read_log(self, name)?;
-        Ok(parse(&data)?
+        Ok(parse(self.hash_kind(), &data)?
             .iter()
             .flat_map(|e| [e.old, e.new])
-            .filter(|&id| id != ZERO)
+            .filter(|id| !id.is_zero())
             .collect())
     }
 
@@ -315,7 +346,7 @@ impl Repository {
         if self.resolve_ref(&name)? != current {
             return Err(changed());
         }
-        let entries = parse(&data)?;
+        let entries = parse(self.hash_kind(), &data)?;
         // Git uses the live value at zero (even after expiring every entry),
         // and can reach one step before the oldest retained movement.
         let id = if index == 0 {
@@ -323,9 +354,13 @@ impl Repository {
         } else if index == entries.len() {
             entries[0].old
         } else {
-            entries.iter().rev().nth(index).map_or(ZERO, |e| e.new)
+            entries
+                .iter()
+                .rev()
+                .nth(index)
+                .map_or_else(|| self.hash_kind().zero(), |e| e.new)
         };
-        if id == ZERO {
+        if id.is_zero() {
             return Err(invalid(format!("no value for {spec}@{{{index}}}")));
         }
         Ok(id)

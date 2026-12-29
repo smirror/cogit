@@ -4,7 +4,8 @@ mod format;
 mod lock;
 
 use super::{
-    indexes, invalid, load, read_file, require_directory, ObjectId, Repository, MAX_COUNT, MAX_WORK,
+    indexes, invalid, load, read_file, require_directory, HashKind, ObjectId, Repository,
+    MAX_COUNT, MAX_WORK,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -73,6 +74,7 @@ pub(crate) struct Cache(Arc<Mutex<Option<Cached>>>);
 
 #[derive(Debug)]
 struct Cached {
+    kind: HashKind,
     stamp: Stamp,
     index: Option<Box<Index>>,
 }
@@ -82,10 +84,14 @@ impl Cache {
         let path = dir.join(NAME);
         let stamp = Stamp::read(&path).ok()?;
         let mut cached = self.0.lock().ok()?;
-        if cached.as_ref().is_none_or(|old| old.stamp != stamp) {
-            let bytes = read_file(&path, format::LIMIT).ok()?;
-            let index = format::decode(&bytes).ok().map(Box::new);
-            *cached = Some(Cached { stamp, index });
+        let kind = id.kind();
+        if cached
+            .as_ref()
+            .is_none_or(|old| old.kind != kind || old.stamp != stamp)
+        {
+            let bytes = read_file(&path, format::limit(kind)).ok()?;
+            let index = format::decode(&bytes, kind).ok().map(Box::new);
+            *cached = Some(Cached { kind, stamp, index });
         }
         let index = cached.as_ref()?.index.as_ref()?;
         let location = index.lookup(id)?;
@@ -98,7 +104,7 @@ impl Cache {
             .and_then(|_| require_directory(&dir))
             .ok()?;
         let (path, offset) = self.candidate(&dir, id)?;
-        let pack = load(&path, Some(id)).ok()??;
+        let pack = load(&path, id.kind(), Some(id)).ok()??;
         pack.read_at(id, offset).ok()
     }
 }
@@ -134,11 +140,15 @@ impl Sources {
             .collect()
     }
 
-    fn scan(&self, mut visit: impl FnMut(ObjectId, Location) -> io::Result<()>) -> io::Result<()> {
+    fn scan(
+        &self,
+        kind: HashKind,
+        mut visit: impl FnMut(ObjectId, Location) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut budget = MAX_WORK;
         let mut remaining = MAX_COUNT;
         for (number, path) in self.0.keys().enumerate() {
-            let pack = load(path, None)?.unwrap();
+            let pack = load(path, kind, None)?.unwrap();
             remaining = remaining
                 .checked_sub(pack.ids().count())
                 .ok_or_else(|| invalid("too many multi-pack-index entries"))?;
@@ -170,13 +180,14 @@ pub fn verify(repo: &Repository) -> io::Result<usize> {
     require_directory(&dir)?;
     let path = dir.join(NAME);
     let before = Stamp::read(&path)?;
-    let index = format::decode(&read_file(&path, format::LIMIT)?)?;
+    let kind = repo.hash_kind();
+    let index = format::decode(&read_file(&path, format::limit(kind))?, kind)?;
     let sources = Sources::capture(&root)?;
     if index.names != sources.names()? {
         return Err(invalid("stale multi-pack-index pack list"));
     }
     let mut matched = 0;
-    sources.scan(|id, location| {
+    sources.scan(kind, |id, location| {
         let expected = index
             .lookup(&id)
             .ok_or_else(|| invalid("missing multi-pack-index object"))?;
@@ -199,5 +210,5 @@ pub fn verify(repo: &Repository) -> io::Result<usize> {
 pub fn write(repo: &Repository) -> io::Result<usize> {
     let _workspace = crate::workspace::guard(repo, false)?;
     let root = repo.git_dir().join("objects");
-    Lock::acquire(&root)?.rebuild(&root)
+    Lock::acquire(&root, repo.hash_kind())?.rebuild(&root)
 }

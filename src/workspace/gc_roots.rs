@@ -20,7 +20,7 @@ impl Repository {
         // a field could be a new replay root. Require the writer's exact bytes.
         if has_cursor {
             let mut expected = serde_json::to_vec(&cursor)?;
-            expected.extend(Sha1::digest(&expected));
+            expected.extend(self.hash_kind().digest(&expected).as_bytes());
             if expected != read(self, "operations")? {
                 return Err(bad());
             }
@@ -30,7 +30,12 @@ impl Repository {
         let mut operations = BTreeMap::new();
         for &id in records {
             let plan = Journal::entry(self, id)?;
-            if hex::encode(Sha1::digest(plan.encode()?)) != id {
+            if self
+                .hash_kind()
+                .digest(&plan.encode(self.hash_kind())?)
+                .to_string()
+                != id
+            {
                 return Err(bad());
             }
             for snapshot in [&plan.old, &plan.new, &plan.from, &plan.to] {
@@ -40,7 +45,7 @@ impl Repository {
                 let (name, value) = tip.split_once(' ').ok_or_else(bad)?;
                 validate(name)?;
                 if !value.is_empty() {
-                    roots.insert((value.parse().map_err(|_| bad())?, Some("commit")));
+                    roots.insert((self.hash_kind().parse(value)?, Some("commit")));
                 }
             }
             let op = plan.op.ok_or_else(bad)?;
@@ -85,7 +90,7 @@ impl Repository {
                                 return Err(bad());
                             }
                         } else {
-                            let id = value.parse().map_err(|_| bad())?;
+                            let id = self.hash_kind().parse(value)?;
                             if name.starts_with("refs/tags/") {
                                 self.check_tip(name, id)?;
                                 roots.insert((id, None));

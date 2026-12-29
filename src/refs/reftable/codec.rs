@@ -1,13 +1,12 @@
-//! gitformat-reftable: unaligned v1 output, with optional single-level indexes.
+//! gitformat-reftable: unaligned v1 (SHA-1) or v2 (SHA-256) with optional indexes.
 //! Scan all blocks on input (including Git's aligned blocks and object index).
 //! Offsets in a first block include the file header; log lengths are inflated.
 use super::*;
-use crate::object::id::OBJECT_ID_LEN;
 use crate::offset;
 use flate2::{write::ZlibEncoder, Compression, Crc, Decompress, FlushDecompress, Status};
 
-const HEADER: usize = 24;
-const FOOTER: usize = HEADER + 44;
+const BASE_HEADER: usize = 24;
+const SHA256_ID: &[u8] = b"s256";
 const MAX_BLOCK: usize = 0xff_ffff;
 
 fn bad() -> io::Error {
@@ -53,17 +52,21 @@ fn record_name(name: &str) -> io::Result<()> {
     validate(name)
 }
 
-fn ref_record(input: &mut &[u8], kind: usize) -> io::Result<Option<Value>> {
+fn oid(input: &mut &[u8], hash: HashKind) -> io::Result<ObjectId> {
+    hash.from_slice(take(input, hash.len())?)
+}
+
+fn ref_record(input: &mut &[u8], kind: usize, hash: HashKind) -> io::Result<Option<Value>> {
     Ok(match kind {
         0 => None,
         1 | 2 => {
-            let id = ObjectId::from_bytes(array(input)?);
+            let id = oid(input, hash)?;
             let peeled = if kind == 2 {
-                Some(ObjectId::from_bytes(array(input)?))
+                Some(oid(input, hash)?)
             } else {
                 None
             };
-            if id == ZERO || peeled == Some(ZERO) {
+            if id.is_zero() || peeled.is_some_and(|id| id.is_zero()) {
                 return Err(bad());
             }
             Some(Value::Direct(id, peeled))
@@ -80,13 +83,13 @@ fn ref_record(input: &mut &[u8], kind: usize) -> io::Result<Option<Value>> {
     })
 }
 
-fn log_record(input: &mut &[u8], kind: usize) -> io::Result<Option<Log>> {
+fn log_record(input: &mut &[u8], kind: usize, hash: HashKind) -> io::Result<Option<Log>> {
     match kind {
         0 => Ok(None),
         1 => {
             let log = Log {
-                old: ObjectId::from_bytes(array(input)?),
-                new: ObjectId::from_bytes(array(input)?),
+                old: oid(input, hash)?,
+                new: oid(input, hash)?,
                 name: string(input)?,
                 email: string(input)?,
                 seconds: offset::read(input)?,
@@ -136,9 +139,10 @@ impl Decoder<'_> {
                 if index > self.max {
                     return Err(bad());
                 }
-                self.records
-                    .refs
-                    .insert(name.into(), (index, ref_record(input, kind)?));
+                self.records.refs.insert(
+                    name.into(),
+                    (index, ref_record(input, kind, self.records.hash)?),
+                );
             }
             b'g' => {
                 let (name, mut suffix) = key.split_at(key.len().checked_sub(9).ok_or_else(bad)?);
@@ -152,9 +156,10 @@ impl Decoder<'_> {
                 if index > self.max {
                     return Err(bad());
                 }
-                self.records
-                    .logs
-                    .insert((name.into(), Reverse(index)), log_record(input, kind)?);
+                self.records.logs.insert(
+                    (name.into(), Reverse(index)),
+                    log_record(input, kind, self.records.hash)?,
+                );
             }
             b'o' => {
                 if key.len() != self.object_prefix {
@@ -238,24 +243,36 @@ pub(super) fn decode(
     records: &mut Records,
     budget: &mut usize,
 ) -> io::Result<(u64, u64)> {
-    if bytes.len() < HEADER + FOOTER || &bytes[..5] != b"REFT\x01" {
+    let hash = records.hash;
+    let header_len = match hash {
+        HashKind::Sha1 => BASE_HEADER,
+        HashKind::Sha256 => BASE_HEADER + SHA256_ID.len(),
+    };
+    let footer_len = header_len + 44;
+    if bytes.len() < header_len + footer_len || &bytes[..4] != b"REFT" || bytes[4] != hash.version()
+    {
         return Err(bad());
     }
-    let (body, footer) = bytes.split_at(bytes.len() - FOOTER);
-    if body[..HEADER] != footer[..HEADER] || crc(&footer[..FOOTER - 4]) != footer[FOOTER - 4..] {
+    let (body, footer) = bytes.split_at(bytes.len() - footer_len);
+    if body[..header_len] != footer[..header_len]
+        || crc(&footer[..footer_len - 4]) != footer[footer_len - 4..]
+    {
         return Err(bad());
     }
     let alignment = u24(&body[5..8]);
     let mut fields = &footer[8..];
     let min = u64::from_be_bytes(array(&mut fields)?);
     let max = u64::from_be_bytes(array(&mut fields)?);
+    if hash == HashKind::Sha256 && take(&mut fields, SHA256_ID.len())? != SHA256_ID {
+        return Err(bad());
+    }
     let mut offsets = [0; 5];
     for pos in &mut offsets {
         *pos = usize::try_from(u64::from_be_bytes(array(&mut fields)?)).map_err(|_| bad())?;
     }
     let object_prefix = offsets[1] & 31;
     offsets[1] >>= 5;
-    if min > max || object_prefix > OBJECT_ID_LEN || (offsets[1] == 0) != (object_prefix == 0) {
+    if min > max || object_prefix > hash.len() || (offsets[1] == 0) != (object_prefix == 0) {
         return Err(bad());
     }
     let mut decoder = Decoder {
@@ -271,7 +288,7 @@ pub(super) fn decode(
     let mut indexes = [false; 3];
     let mut pos = 0;
     while pos < body.len() {
-        let start = if pos == 0 { HEADER + 4 } else { 4 };
+        let start = if pos == 0 { header_len + 4 } else { 4 };
         let raw = &body[pos..];
         let header = raw.get(start - 4..start).ok_or_else(bad)?;
         let section = header[0];
@@ -353,16 +370,18 @@ fn put_string(out: &mut Vec<u8>, s: &str) {
 // A restart at every record avoids dependencies between adjacent entries.
 // Bound index size too: never truncate an offset or a restart count.
 struct Block {
+    header: usize,
     data: Vec<u8>,
     restarts: Vec<u8>,
     last: Vec<u8>,
 }
 
 impl Block {
-    fn new(section: u8, first: bool) -> Self {
-        let mut data = vec![0; if first { HEADER } else { 0 }];
+    fn new(section: u8, header: usize) -> Self {
+        let mut data = vec![0; header];
         data.extend([section, 0, 0, 0]);
         Self {
+            header,
             data,
             restarts: Vec::new(),
             last: Vec::new(),
@@ -385,7 +404,7 @@ impl Block {
         Ok(())
     }
     fn finish(mut self, out: &mut Vec<u8>) -> io::Result<Vec<u8>> {
-        let header = if out.len() == HEADER { HEADER } else { 0 };
+        let header = self.header;
         self.data.extend_from_slice(&self.restarts);
         self.data
             .extend_from_slice(&((self.restarts.len() / 3) as u16).to_be_bytes());
@@ -405,21 +424,28 @@ impl Block {
 
 fn section(
     out: &mut Vec<u8>,
+    header_len: usize,
     kind: u8,
-    entries: impl Iterator<Item = (Vec<u8>, usize, Vec<u8>)>,
+    entries: impl Iterator<Item = io::Result<(Vec<u8>, usize, Vec<u8>)>>,
 ) -> io::Result<u64> {
-    let mut block = Block::new(kind, out.len() == HEADER);
-    let mut index = Block::new(b'i', false);
+    let header = if out.len() == header_len {
+        header_len
+    } else {
+        0
+    };
+    let mut block = Block::new(kind, header);
+    let mut index = Block::new(b'i', 0);
     let mut entries = entries.peekable();
-    while let Some((key, typ, value)) = entries.next() {
+    while let Some(entry) = entries.next() {
+        let (key, typ, value) = entry?;
         block.add(key, typ, &value)?;
         if entries.peek().is_none() || block.data.len() + block.restarts.len() >= 8192 {
-            let pos = if out.len() == HEADER { 0 } else { out.len() };
+            let pos = out.len() - block.header;
             let last = block.finish(out)?;
             let mut encoded = Vec::new();
             offset::write(&mut encoded, pos);
             index.add(last, 0, &encoded)?;
-            block = Block::new(kind, false);
+            block = Block::new(kind, 0);
         }
     }
     if index.restarts.len() <= 3 {
@@ -431,11 +457,18 @@ fn section(
 }
 
 pub(super) fn encode(records: &Records, min: u64, max: u64) -> io::Result<Vec<u8>> {
-    let mut out = b"REFT\x01\0\0\0".to_vec();
+    let hash = records.hash;
+    let mut out = b"REFT".to_vec();
+    out.extend([hash.version(), 0, 0, 0]);
     out.extend_from_slice(&min.to_be_bytes());
     out.extend_from_slice(&max.to_be_bytes());
+    if hash == HashKind::Sha256 {
+        out.extend_from_slice(SHA256_ID);
+    }
+    let header_len = out.len();
     let refs = section(
         &mut out,
+        header_len,
         b'r',
         records.refs.iter().map(|(name, (index, value))| {
             let mut raw = Vec::new();
@@ -443,9 +476,9 @@ pub(super) fn encode(records: &Records, min: u64, max: u64) -> io::Result<Vec<u8
             let typ = match value {
                 None => 0,
                 Some(Value::Direct(id, peeled)) => {
-                    raw.extend_from_slice(id.as_bytes());
+                    raw.extend_from_slice(hash.check(*id)?.as_bytes());
                     if let Some(id) = peeled {
-                        raw.extend_from_slice(id.as_bytes());
+                        raw.extend_from_slice(hash.check(*id)?.as_bytes());
                         2
                     } else {
                         1
@@ -456,16 +489,17 @@ pub(super) fn encode(records: &Records, min: u64, max: u64) -> io::Result<Vec<u8
                     3
                 }
             };
-            (name.as_bytes().to_vec(), typ, raw)
+            Ok((name.as_bytes().to_vec(), typ, raw))
         }),
     )?;
-    let log_start = if records.logs.is_empty() || out.len() == HEADER {
+    let log_start = if records.logs.is_empty() || out.len() == header_len {
         0
     } else {
         out.len() as u64
     };
     let logs = section(
         &mut out,
+        header_len,
         b'g',
         records.logs.iter().map(|((name, Reverse(index)), value)| {
             let mut key = name.as_bytes().to_vec();
@@ -473,19 +507,19 @@ pub(super) fn encode(records: &Records, min: u64, max: u64) -> io::Result<Vec<u8
             key.extend_from_slice(&(!index).to_be_bytes());
             let mut raw = Vec::new();
             if let Some(log) = value {
-                raw.extend_from_slice(log.old.as_bytes());
-                raw.extend_from_slice(log.new.as_bytes());
+                raw.extend_from_slice(hash.check(log.old)?.as_bytes());
+                raw.extend_from_slice(hash.check(log.new)?.as_bytes());
                 put_string(&mut raw, &log.name);
                 put_string(&mut raw, &log.email);
                 offset::write(&mut raw, log.seconds);
                 raw.extend_from_slice(&log.zone.to_be_bytes());
                 put_string(&mut raw, &log.message);
             }
-            (key, usize::from(value.is_some()), raw)
+            Ok((key, usize::from(value.is_some()), raw))
         }),
     )?;
     let footer = out.len();
-    out.extend_from_within(..HEADER);
+    out.extend_from_within(..header_len);
     for field in [refs, 0, 0, log_start, logs] {
         out.extend_from_slice(&field.to_be_bytes());
     }

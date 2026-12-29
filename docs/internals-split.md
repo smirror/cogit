@@ -6,7 +6,7 @@ A flat index is easy to publish: write the sorted records and checksum into `ind
 
 ## Read a delta by hand
 
-Git keeps a full index at `sharedindex.<hex checksum>`. The mutable `index` has its own header, records and checksum. Its mandatory `link` extension contains the base's 20-byte checksum, a delete bitmap and a replace bitmap, in that order. These are index checksums, not IDs of blobs in the object store.
+Git keeps a full index at `sharedindex.<hex checksum>`. The mutable `index` has its own header, records and checksum. Its mandatory `link` extension contains the base's 20- or 32-byte checksum, a delete bitmap and a replace bitmap, in that order. These are index checksums, not IDs of blobs in the object store.
 
 Consider the base `[b, d, f]`. Delete `b`, edit `f`, and add `a`:
 

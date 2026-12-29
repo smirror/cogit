@@ -45,7 +45,7 @@ impl Staged {
         let dir = temp.path().join(".cogit");
         fs::create_dir_all(dir.join("refs"))?;
         fs::write(dir.join("HEAD"), b"ref: refs/heads/main\n")?;
-        fs::write(dir.join("config"), b"[core]\nrepositoryformatversion = 0\n")?;
+        fs::write(dir.join("config"), live.config_text()?)?;
         for (name, stamp) in before {
             if !objects(name) {
                 continue;
@@ -65,6 +65,9 @@ impl Staged {
             }
         }
         let repo = Repository::discover(temp.path())?;
+        if repo.hash_kind() != live.hash_kind() {
+            return Err(changed());
+        }
         if repo.git_dir() != dir {
             return Err(changed());
         }

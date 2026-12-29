@@ -1,11 +1,12 @@
 use super::index::{self, Row};
-use super::{crc, delta, digest, invalid, split_raw, ObjectId, MAX_PACK};
+use super::{crc, delta, invalid, split_raw, HashKind, ObjectId, MAX_PACK};
 use flate2::{write::ZlibEncoder, Compression};
 use std::io::{self, Write};
 
 const MAX_CANDIDATE: usize = 8 * 1024 * 1024;
 
 pub(super) struct Writer {
+    hash: HashKind,
     data: Vec<u8>,
     rows: Vec<Row>,
     bases: [Option<delta::Base>; 4],
@@ -26,10 +27,11 @@ fn entry(kind: u8, body: &[u8], distance: usize) -> io::Result<Vec<u8>> {
 }
 
 impl Writer {
-    pub fn new(count: usize) -> Self {
+    pub fn new(count: usize, hash: HashKind) -> Self {
         let mut data = b"PACK\0\0\0\x02".to_vec();
         data.extend_from_slice(&(count as u32).to_be_bytes());
         Self {
+            hash,
             data,
             rows: Vec::with_capacity(count),
             bases: Default::default(),
@@ -58,7 +60,7 @@ impl Writer {
                 *base = Some(delta::Base::new(body, offset));
             }
         }
-        if offset + bytes.len() + 20 > MAX_PACK {
+        if offset + bytes.len() + self.hash.len() > MAX_PACK {
             return Err(invalid("output pack exceeds size limit"));
         }
         self.rows.push(Row {
@@ -71,7 +73,7 @@ impl Writer {
     }
 
     pub fn finish(mut self) -> (ObjectId, Vec<u8>, Vec<u8>) {
-        let id = digest(&self.data);
+        let id = self.hash.digest(&self.data);
         self.data.extend_from_slice(id.as_bytes());
         (id, self.data, index::encode(&mut self.rows, id))
     }

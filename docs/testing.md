@@ -61,6 +61,8 @@ These suites exercise the [local labs](internals.md) using binaries built from t
 
 ## How the Git comparisons work
 
+The [object-format lab](internals-hash.md) exercises both hashes. Run `cargo test --locked --test hash_workflow` for both ref backends, interrupted cursor publication, SHA-256 GC and worktree recovery. Use Git with `git refs verify` and reftable support (tested with 2.54).
+
 The [test harness](../tests/common/mod.rs) isolates the home directory and Git configuration and fixes author, committer and timestamps. Those fields affect commit IDs, so both tools must use the same values for a byte-for-byte comparison.
 
 The [interoperability suite](../tests/interop.rs) starts with a SHA-1 repository created by Git. It disables automatic line-ending conversion and garbage collection so the comparison uses the original file bytes and loose objects. It also distinguishes a dangling blob from a missing reachable object: only the latter means a saved snapshot is incomplete.

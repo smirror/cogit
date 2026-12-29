@@ -1,7 +1,8 @@
 use super::index::Row;
-use super::{byte, charge, crc, delta, digest, invalid, kind_name, ObjectId};
+use super::{byte, charge, crc, delta, invalid, kind_name, HashKind, ObjectId};
 use flate2::{Decompress, FlushDecompress, Status};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::io::{self, Write};
 
 const MAX_DEPTH: usize = 64;
@@ -67,13 +68,19 @@ fn distance(input: &mut &[u8], offset: usize) -> io::Result<usize> {
     Ok(offset - n)
 }
 
+// Stream the canonical frame without allocating another copy of each body.
+fn matches_id<D: Digest>(id: ObjectId, header: &str, body: &[u8]) -> bool {
+    D::new().chain_update(header).chain_update(body).finalize()[..] == id.as_bytes()[..]
+}
+
 impl Pack {
     pub fn parse(data: Vec<u8>, rows: &[Row], hash: ObjectId) -> io::Result<Self> {
-        if data.len() < 32 || !data.starts_with(b"PACK\0\0\0\x02") {
+        let width = hash.kind().len();
+        if data.len() < 12 + width || !data.starts_with(b"PACK\0\0\0\x02") {
             return Err(invalid("expected Git pack v2"));
         }
-        let trailer = data.len() - 20;
-        if hash.as_bytes() != &data[trailer..] || digest(&data[..trailer]) != hash {
+        let trailer = data.len() - width;
+        if hash.as_bytes() != &data[trailer..] || hash.kind().digest(&data[..trailer]) != hash {
             return Err(invalid("bad pack checksum or mismatched index"));
         }
         if data[8..12] != (rows.len() as u32).to_be_bytes() {
@@ -116,10 +123,10 @@ impl Pack {
                 }
                 7 => {
                     let id = input
-                        .split_off(..20)
+                        .split_off(..width)
                         .ok_or_else(|| invalid("short reference delta"))?;
                     Some(
-                        rows.binary_search_by(|r| r.id.as_ref().cmp(id))
+                        rows.binary_search_by(|r| r.id.as_bytes().cmp(id))
                             .map_err(|_| invalid("missing reference delta base (thin pack)"))?,
                     )
                 }
@@ -242,11 +249,12 @@ impl Pack {
                 bytes
             };
             let header = format!("{kind} {}\0", body.len());
-            let hash = Sha1::new()
-                .chain_update(&header)
-                .chain_update(&body)
-                .finalize();
-            if hash[..] != entry.row.id.as_bytes()[..] {
+            let id = entry.row.id;
+            let valid = match id.kind() {
+                HashKind::Sha1 => matches_id::<Sha1>(id, &header, &body),
+                HashKind::Sha256 => matches_id::<Sha256>(id, &header, &body),
+            };
+            if !valid {
                 return Err(invalid("packed object does not match its indexed ID"));
             }
             let Some(next) = chain.pop() else {

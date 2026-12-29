@@ -1,4 +1,4 @@
-//! Non-thin SHA-1 packs. The index is an accelerator, never evidence that an
+//! Non-thin Git packs. The index is an accelerator, never evidence that an
 //! object is correct: verify the pack and resolve IDs from canonical bytes.
 mod delta;
 mod index;
@@ -7,11 +7,10 @@ mod read;
 mod write;
 
 use crate::object::store::{require_directory, MAX_OBJECT_SIZE};
-use crate::object::ObjectId;
+use crate::object::{HashKind, ObjectId};
 use crate::repository::Repository;
 use read::Pack;
 use rustix::fs::{open, Mode, OFlags};
-use sha1::{Digest, Sha1};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -33,10 +32,6 @@ fn charge(budget: &mut usize, bytes: usize) -> io::Result<()> {
         .checked_sub(bytes)
         .ok_or_else(|| invalid("pack expansion limit exceeded"))?;
     Ok(())
-}
-
-fn digest(data: &[u8]) -> ObjectId {
-    ObjectId::from_bytes(Sha1::digest(data).into())
 }
 
 fn crc(bytes: &[u8]) -> u32 {
@@ -131,8 +126,8 @@ fn indexes(root: &Path) -> io::Result<BTreeSet<PathBuf>> {
     Ok(indexes)
 }
 
-fn load(path: &Path, want: Option<&ObjectId>) -> io::Result<Option<Pack>> {
-    let (rows, hash) = index::decode(&read_file(path, index::MAX_INDEX)?)?;
+fn load(path: &Path, kind: HashKind, want: Option<&ObjectId>) -> io::Result<Option<Pack>> {
+    let (rows, hash) = index::decode(&read_file(path, index::limit(kind))?, kind)?;
     if let Some(id) = want {
         if rows.binary_search_by_key(id, |row| row.id).is_err() {
             return Ok(None);
@@ -147,7 +142,7 @@ pub(crate) fn read(root: &Path, id: &ObjectId, cache: &midx::Cache) -> io::Resul
         return Ok(raw);
     }
     for path in indexes(root)? {
-        if let Some(pack) = load(&path, Some(id))? {
+        if let Some(pack) = load(&path, id.kind(), Some(id))? {
             let mut budget = MAX_WORK;
             return pack.read(id, &mut budget);
         }
@@ -188,7 +183,7 @@ pub fn verify_pack(repo: &Repository, index: Option<&Path>, verbose: bool) -> io
     let mut budget = MAX_WORK;
     let mut remaining = MAX_COUNT;
     for path in paths {
-        let pack = load(&path, None)?.unwrap();
+        let pack = load(&path, repo.hash_kind(), None)?.unwrap();
         remaining = remaining
             .checked_sub(pack.ids().count())
             .ok_or_else(|| invalid("too many packed objects"))?;
@@ -208,7 +203,7 @@ pub fn packed_ids(repo: &Repository) -> io::Result<BTreeSet<ObjectId>> {
     let mut ids = BTreeSet::new();
     let mut budget = MAX_WORK;
     for path in indexes(&repo.git_dir().join("objects"))? {
-        let pack = load(&path, None)?.unwrap();
+        let pack = load(&path, repo.hash_kind(), None)?.unwrap();
         pack.verify(&mut budget)?;
         ids.extend(pack.ids());
         if ids.len() > MAX_COUNT {
@@ -237,17 +232,20 @@ pub fn loose_ids(repo: &Repository) -> io::Result<BTreeSet<ObjectId>> {
             let file = file?;
             let name = file.file_name();
             let suffix = name.as_encoded_bytes();
-            if suffix.len() != 38 {
+            // Ignore unrelated files, but never silently omit a loose ID of
+            // the other supported width from a maintenance inventory.
+            if ![HashKind::Sha1, HashKind::Sha256]
+                .iter()
+                .any(|hash| suffix.len() + 2 == hash.hex_len())
+            {
                 continue;
             }
             let hex = [prefix, suffix].concat();
             if !file.file_type()?.is_file() || hex.iter().any(u8::is_ascii_uppercase) {
                 return Err(invalid("invalid loose object path"));
             }
-            let mut bytes = [0; 20];
-            hex::decode_to_slice(hex, &mut bytes)
-                .map_err(|_| invalid("invalid loose object ID"))?;
-            ids.insert(ObjectId::from_bytes(bytes));
+            let hex = std::str::from_utf8(&hex).map_err(|_| invalid("invalid loose object ID"))?;
+            ids.insert(repo.hash_kind().parse(hex)?);
             if ids.len() > MAX_COUNT {
                 return Err(invalid("too many loose objects"));
             }
@@ -292,10 +290,12 @@ pub(crate) fn write_pair(
     require_directory(&root)?;
     let paths = indexes(&root)?;
     let store = repo.objects();
-    let mut writer = write::Writer::new(ids.len());
+    let kind = repo.hash_kind();
+    let mut writer = write::Writer::new(ids.len(), kind);
     let mut missing = BTreeSet::new();
     let mut budget = MAX_WORK;
     for &id in ids {
+        kind.check(id)?;
         match store.read_loose_raw(&id) {
             Ok(raw) => {
                 charge(&mut budget, raw.len())?;
@@ -313,7 +313,7 @@ pub(crate) fn write_pair(
         if missing.is_empty() {
             break;
         }
-        let pack = load(path, None)?.unwrap();
+        let pack = load(path, kind, None)?.unwrap();
         for id in pack.ids() {
             if missing.remove(&id) {
                 writer.add(id, &pack.read(&id, &mut budget)?)?;
@@ -329,7 +329,7 @@ pub(crate) fn write_pair(
     let (id, data, index) = writer.finish();
     // Before publication prove the replacement is self-contained, has exactly
     // the requested IDs and fits the same expansion budget as the reader.
-    let (rows, hash) = index::decode(&index)?;
+    let (rows, hash) = index::decode(&index, kind)?;
     let pack = Pack::parse(data, &rows, hash)?;
     if !pack.ids().eq(ids.iter().copied()) {
         return Err(invalid("repacked IDs differ from requested set"));
@@ -346,7 +346,7 @@ pub(crate) fn write_pair(
         Err(e) if e.kind() == ErrorKind::AlreadyExists => require_directory(&dir)?,
         Err(e) => return Err(e),
     }
-    let lock = midx::Lock::acquire(&root)?;
+    let lock = midx::Lock::acquire(&root, kind)?;
     let update = refresh && lock.refresh_needed(&root)?;
     publish(&path, &pack.data)?;
     publish(&path.with_extension("idx"), &index)?;

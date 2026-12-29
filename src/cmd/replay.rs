@@ -129,6 +129,15 @@ impl Plan {
     }
     fn read(repo: &Repository, action: &str) -> io::Result<Self> {
         let plan: Plan = super::state::read(repo, STATE)?;
+        let hash = repo.hash_kind();
+        hash.parse(&plan.original)?;
+        hash.parse(&plan.parent)?;
+        for step in &plan.pending {
+            hash.parse(step.id())?;
+        }
+        if let Some(Phase::Editing(tree)) = &plan.interactive {
+            hash.parse(tree)?;
+        }
         if plan.action != action
             || plan.ready != plan.pending.is_empty()
             || matches!(plan.interactive, Some(Phase::Editing(_)))

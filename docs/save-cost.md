@@ -19,6 +19,17 @@ Compare release builds of `74ce549` and the same code with **only** this cutoff 
 
 At 1,000, 22 of 24 pairs improved. A separate 12-pair run gave 87.85 → 80.77 ms (9 wins). The ~8% wall reduction **costs more CPU**. Both 100-path cases run identical serial code; the small increase in separate medians is within the observed scatter. With 1,000 paths but only 100 IDs both use that same serial path (65.81 → 63.67 ms); no speedup is claimed there. `wait4` reported zero block transfers on this host, not zero I/O. A separate [instrumented build](../scripts/save_cost/build_probe.py) counted 1,001 blob reads including the new one, 53,978 compressed loose bytes read, 2,906 written, 562,793 index bytes read and 80,356 written at 1,000. Probes are not timing inputs. See [the failure tests](../tests/incremental.rs) for corruption in either half of the verification list. The larger historical comparison below predates this change.
 
+### Recheck with the 0.12.0 feature set
+
+Using the same driver with `--pairs 16`, the original `74ce549cdf2260455659f98847a2d783e58a81bf` release build and the 0.12.0 candidate on macOS, the default SHA-1 files layout gave these warm results. This compares **whole binaries**, not just the cutoff.
+
+| Distinct blobs | Wall median ± MAD, ms | CPU median, ms | Faster pairs |
+| ---: | ---: | ---: | ---: |
+| 100 | 51.80 ± 1.54 → 51.19 ± 1.46 | 10.78 → 11.37 | 9/16 |
+| 1,000 | 77.82 ± 2.73 → 66.80 ± 1.54 | 37.66 → 40.63 | 16/16 |
+
+At 1,000 paths wall time fell about 14% while CPU time rose about 8%. The small case remains within the run-to-run variation. Compare within each run, not across runs: storage and scheduling conditions differ. The driver prints per-trial JSON with binary digests, order and result IDs; retain stdout to repeat the analysis.
+
 ## Why two trees, not one thousand and one?
 
 Imagine a root with 1,000 folders of 100 files each. A Git tree contains child

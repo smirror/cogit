@@ -78,10 +78,10 @@ impl Commit {
         message: Vec<u8>,
     ) -> io::Result<Self> {
         let mut seen = HashSet::new();
-        if tree.as_bytes() == &[0; 20]
+        if tree.is_zero()
             || parents
                 .iter()
-                .any(|id| id.as_bytes() == &[0; 20] || !seen.insert(id))
+                .any(|id| id.kind() != tree.kind() || id.is_zero() || !seen.insert(id))
         {
             return Err(invalid("null object ID or duplicate commit parent"));
         }

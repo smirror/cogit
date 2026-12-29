@@ -1,7 +1,6 @@
 //! Single-reflog transaction for the Git files backend.
 use super::*;
 use crate::gc::Maintenance;
-use sha1::{Digest, Sha1};
 use std::collections::BTreeSet;
 
 pub(super) fn replace(
@@ -99,7 +98,8 @@ fn verify(repo: &Repository, path: &str, expected: &str) -> io::Result<File> {
     Logs::validate_file(&file)?;
     let mut bytes = Vec::new();
     (&file).take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() != expected.len() || Sha1::digest(&bytes) != Sha1::digest(expected.as_bytes()) {
+    let hash = repo.hash_kind();
+    if bytes.len() != expected.len() || hash.digest(&bytes) != hash.digest(expected.as_bytes()) {
         return Err(invalid(
             "reflog checksum mismatch; preserve both copies and inspect",
         ));
@@ -147,7 +147,7 @@ mod tests {
         let id = repo.objects().write(&Object::Commit(commit)).unwrap();
         fs::write(repo.git_dir().join("refs/heads/main"), format!("{id}\n")).unwrap();
         fs::create_dir(repo.git_dir().join("logs")).unwrap();
-        let line = format!("{ZERO} {id} {}\tfirst\n", who.as_str());
+        let line = format!("{} {id} {}\tfirst\n", repo.hash_kind().zero(), who.as_str());
         fs::write(repo.git_dir().join(LOG), &line).unwrap();
         (work, repo, line)
     }

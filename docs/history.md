@@ -23,7 +23,7 @@ Use `cogit show <revision>` to inspect another commit. A root commit is compared
 
 ## Resolve a name
 
-Use a full 40-digit hexadecimal ID, `HEAD`, an unambiguous local branch or [tag](branches.md), or a full name beginning with `refs/`. The object must match the command: for example `show` needs a commit. Abbreviated IDs, `HEAD~1` and `HEAD^` are not supported.
+Use a full hexadecimal ID (40 digits for SHA-1, 64 for [SHA-256](internals-hash.md)), `HEAD`, an unambiguous local branch or [tag](branches.md), or a full name beginning with `refs/`. The object must match the command: for example `show` needs a commit. Abbreviated IDs, `HEAD~1` and `HEAD^` are not supported.
 
 In the local checkout, `rev-parse` (`rev`) and `cat-file` inspect an annotated tag object itself. Compare `cogit rev release` with `cogit rev 'release^{}'` to follow the tag chain to its target. `^{commit}` also requires that target to be a commit. `log` (`history`), `show`, `ls-tree`, `diff` and `restore --from` follow tags automatically.
 
@@ -53,7 +53,7 @@ For [explicit expiry](internals-expiry.md), preview `cogit reflog expire main --
 
 ## Update a ref conditionally
 
-`cogit update-ref <HEAD-or-full-ref> <new-id> <expected-old-id>` moves the ref only if the old value still matches. Use forty zeroes as the expected value **only** to require a new ref. With symbolic HEAD this updates the branch; with detached HEAD it updates HEAD itself. It does not synchronize the index or worktree. For a normal branch change, use [switch](branches.md) instead.
+`cogit update-ref <HEAD-or-full-ref> <new-id> <expected-old-id>` moves the ref only if the old value still matches. Use forty zeroes (64 in a SHA-256 repository) as the expected value **only** to require a new ref. With symbolic HEAD this updates the branch; with detached HEAD it updates HEAD itself. It does not synchronize the index or worktree. For a normal branch change, use [switch](branches.md) instead.
 
 cogit rejects paths outside the ref namespace, cycles, and symlinks. It locks and rechecks the reference chain and its old value before renaming the prepared lock file into place. On a mismatch, inspect `rev-parse` and `log` rather than assuming the earlier value is still safe. The comparison uses the effective ID even if the old value is packed. A successful `update-ref` is not an undo step.
 

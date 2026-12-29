@@ -4,15 +4,12 @@ mod codec;
 mod stack;
 
 use super::*;
-use crate::object::id::OBJECT_ID_LEN;
 pub(crate) use stack::init;
 use stack::Stack;
 pub(super) use stack::Writer;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-
-const ZERO: ObjectId = ObjectId::from_bytes([0; OBJECT_ID_LEN]);
 
 #[derive(Clone)]
 enum Value {
@@ -52,13 +49,21 @@ impl Log {
     }
 }
 
-#[derive(Default)]
 struct Records {
+    hash: HashKind,
     refs: BTreeMap<String, (u64, Option<Value>)>,
     logs: BTreeMap<(String, Reverse<u64>), Option<Log>>,
 }
 
 impl Records {
+    fn new(hash: HashKind) -> Self {
+        Self {
+            hash,
+            refs: BTreeMap::new(),
+            logs: BTreeMap::new(),
+        }
+    }
+
     fn finish_snapshot(&mut self) -> io::Result<()> {
         self.refs.retain(|_, (_, value)| value.is_some());
         self.logs.retain(|_, value| value.is_some());
@@ -81,7 +86,7 @@ impl Records {
     }
 
     fn resolve(&self, name: &str) -> io::Result<ResolvedRef> {
-        resolve_with(name, |name| Ok(self.value(name)))
+        resolve_with(self.hash, name, |name| Ok(self.value(name)))
     }
 
     fn log(&self, name: &str) -> io::Result<String> {
@@ -92,7 +97,7 @@ impl Records {
             }
             let Some(log) = log else { continue };
             // Git uses an all-zero entry to mark an empty reflog after expiry.
-            if log.old == ZERO && log.new == ZERO {
+            if log.old.is_zero() && log.new.is_zero() {
                 continue;
             }
             let zone = log.zone.unsigned_abs();
@@ -166,7 +171,7 @@ impl Stack {
             .max
             .checked_add(1)
             .ok_or_else(|| invalid("reftable update index exhausted"))?;
-        let mut delta = Records::default();
+        let mut delta = Records::new(repo.hash_kind());
         let mut names: BTreeSet<_> = self.records.refs.keys().cloned().collect();
         let mut affected = BTreeSet::from(["HEAD".to_owned()]);
         for (name, old) in before {
@@ -188,8 +193,9 @@ impl Stack {
                         }
                         Some(Value::Symbolic(target.into()))
                     } else {
-                        let id = raw
-                            .parse()
+                        let id = repo
+                            .hash_kind()
+                            .parse(raw)
                             .map_err(|_| invalid("invalid reftable object ID"))?;
                         let object = repo.objects().read(&id)?;
                         if (name == "HEAD" || name.starts_with("refs/heads/"))
@@ -245,7 +251,7 @@ impl Stack {
         affected.extend(before.keys().cloned());
         for name in affected {
             let old = self.records.resolve(&name)?;
-            let new = resolve_with(&name, |n| {
+            let new = resolve_with(repo.hash_kind(), &name, |n| {
                 Ok(after
                     .get(n)
                     .cloned()
@@ -254,9 +260,9 @@ impl Stack {
             if !names.contains(&name) || (old.id == new.id && !delta.refs.contains_key(&name)) {
                 continue;
             }
-            let from = old.id.unwrap_or(ZERO);
-            let to = new.id.unwrap_or(ZERO);
-            if from == ZERO && to == ZERO {
+            let from = old.id.unwrap_or_else(|| repo.hash_kind().zero());
+            let to = new.id.unwrap_or_else(|| repo.hash_kind().zero());
+            if from.is_zero() && to.is_zero() {
                 continue;
             }
             let message = if name == "HEAD" && message == "switch" {
@@ -359,11 +365,11 @@ impl Repository {
             .filter(|((n, _), v)| {
                 n == &name
                     && v.as_ref()
-                        .is_some_and(|log| log.old != ZERO || log.new != ZERO)
+                        .is_some_and(|log| !log.old.is_zero() || !log.new.is_zero())
             })
             .nth(index)
             .ok_or_else(bad)?;
-        let mut delta = Records::default();
+        let mut delta = Records::new(self.hash_kind());
         delta.logs.insert(key.clone(), None);
         let next = writer.base.max.checked_add(1).ok_or_else(bad)?;
         writer.publish(codec::encode(&delta, next, next)?, next, next, false)
@@ -381,6 +387,7 @@ impl Repository {
     }
 
     pub fn delete_ref(&self, name: &str, expected: ObjectId) -> io::Result<()> {
+        self.hash_kind().check(expected)?;
         let before = self.resolve_ref(name)?;
         if name == "HEAD" || before.id != Some(expected) {
             return Err(changed());
@@ -394,6 +401,10 @@ impl Repository {
         id: ObjectId,
         expected: Option<ObjectId>,
     ) -> io::Result<()> {
+        self.hash_kind().check(id)?;
+        if let Some(old) = expected {
+            self.hash_kind().check(old)?;
+        }
         let before = self.resolve_ref(name)?;
         if before.id != expected {
             return Err(changed());

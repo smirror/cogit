@@ -1,12 +1,12 @@
 //! Worktree transactions are recoverable, not atomic across multiple paths.
 //! Lock order: repository directory, index, HEAD chain, source branch.
 use crate::index::{self, invalid, IndexLock, Snapshot, Tracked};
+use crate::object::HashKind;
 use crate::object::ObjectId;
 use crate::refs::{LockedHead, ResolvedRef};
 use crate::repository::Repository;
 use crate::{snapshot, work};
 use rustix::fs::{flock, FlockOperation};
-use sha1::{Digest, Sha1};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -280,6 +280,13 @@ impl<'a> Workspace<'a> {
         action: &str,
     ) -> io::Result<()> {
         let repo = self.repo;
+        // A wrong-width tip must not reach a backup, journal or index rename.
+        match movement {
+            Movement::Save(id) | Movement::Rewrite(Some(id)) | Movement::Advance(id, _) => {
+                repo.hash_kind().check(id)?;
+            }
+            _ => {}
+        }
         let before = tip(&self.head);
         let (after, source) = match movement {
             Movement::Stay => (before.clone(), None),
@@ -479,6 +486,9 @@ impl Journal {
     }
 
     fn preflight(&self, repo: &Repository) -> io::Result<()> {
+        if let Some(details) = &self.op {
+            details.check_format(repo.hash_kind())?;
+        }
         self.check_shelf_paths(repo)?;
         if !self.from.is_empty() {
             work::check_names(repo, &self.old)?;
@@ -497,7 +507,7 @@ impl Journal {
             }
         }
         for snapshot in [&self.from, &self.to, &self.new] {
-            index::validate(snapshot)?;
+            index::validate_for(repo.hash_kind(), snapshot)?;
             for path in snapshot.keys() {
                 work::validate_target(path)?;
             }
@@ -526,10 +536,10 @@ impl Journal {
         verify_files(repo, &self.to)
     }
 
-    fn encode(&self) -> io::Result<Vec<u8>> {
+    fn encode(&self, hash: HashKind) -> io::Result<Vec<u8>> {
         let mut bytes = format!("COGIT1\n{}\n{}\n", self.before, self.after).into_bytes();
         for entries in [&self.old, &self.new, &self.from, &self.to] {
-            let block = index::encode(entries)?;
+            let block = index::encode_for(hash, entries)?;
             let n = u32::try_from(block.len()).map_err(|_| invalid("recovery record too large"))?;
             bytes.extend(n.to_be_bytes());
             bytes.extend(block);
@@ -537,12 +547,12 @@ impl Journal {
         if let Some(op) = &self.op {
             serde_json::to_writer(&mut bytes, op)?;
         }
-        bytes.extend(Sha1::digest(&bytes));
+        bytes.extend(hash.digest(&bytes).as_bytes());
         Ok(bytes)
     }
 
     fn persist(&self, repo: &Repository) -> io::Result<()> {
-        let bytes = self.encode()?;
+        let bytes = self.encode(repo.hash_kind())?;
         let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
@@ -556,13 +566,13 @@ impl Journal {
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("unsafe recovery file"));
         }
-        Self::decode(&fs::read(path)?)
+        Self::decode(&fs::read(path)?, repo.hash_kind())
     }
 
-    fn decode(bytes: &[u8]) -> io::Result<Self> {
+    fn decode(bytes: &[u8], hash: HashKind) -> io::Result<Self> {
         let bad = || invalid("invalid worktree recovery record; preserve it for manual inspection");
-        let (data, sum) = bytes.split_at(bytes.len().saturating_sub(20));
-        if &Sha1::digest(data)[..] != sum {
+        let (data, sum) = bytes.split_at(bytes.len().saturating_sub(hash.len()));
+        if hash.digest(data).as_bytes() != sum {
             return Err(bad());
         }
         let mut lines = data.splitn(4, |&b| b == b'\n');
@@ -573,6 +583,13 @@ impl Journal {
             || String::from_utf8(lines.next().ok_or_else(bad)?.to_vec()).map_err(|_| bad());
         let before = line()?;
         let after = line()?;
+        for tip in [&before, &after] {
+            let (name, value) = tip.split_once(' ').ok_or_else(bad)?;
+            crate::refs::validate(name)?;
+            if !value.is_empty() {
+                hash.parse(value)?;
+            }
+        }
         let mut rest = lines.next().ok_or_else(bad)?;
         let mut block = || {
             let (len, tail) = rest.split_first_chunk::<4>().ok_or_else(bad)?;
@@ -580,7 +597,7 @@ impl Journal {
                 .split_at_checked(u32::from_be_bytes(*len) as usize)
                 .ok_or_else(bad)?;
             rest = remaining;
-            index::decode(raw)
+            index::decode_for(hash, raw)
         };
         let plan = Self {
             before,
@@ -595,6 +612,9 @@ impl Journal {
                 Some(serde_json::from_slice(rest).map_err(|_| bad())?)
             },
         };
+        if let Some(details) = &plan.op {
+            details.check_format(hash)?;
+        }
         Ok(plan)
     }
 }
