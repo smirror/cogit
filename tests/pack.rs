@@ -311,8 +311,15 @@ fn verify_pack_never_prints_partial_success_or_uses_loose_copies() {
     }
     let expected = success(s.git().args(["verify-pack", "-v"]).arg(&first).arg(&good));
     assert_eq!(success(s.cogit().args(["verify-pack", "-v"])), expected);
+    // Git's strict index-pack may consult every copy in the object store.
+    // Capture its result before introducing a deliberately inconsistent copy.
+    let verified = verify(&s, &first.with_extension("pack"));
     pair(&repo, &[(id, entry(&[0x33], b"bad"))]);
-    verify(&s, &first.with_extension("pack"));
+    assert_eq!(
+        text(success(s.cogit().args(["verify-pack", "-v"]).arg(&first))),
+        verified
+    );
+    failure(s.cogit().args(["verify-pack", "-v"]).arg(&good));
     failure(s.cogit().args(["verify-pack", "-v"]));
     failure(s.cogit().arg("verify-pack"));
     assert_eq!(fs::read(&first).unwrap(), good_bytes);
