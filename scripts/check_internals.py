@@ -38,10 +38,10 @@ def chapter(name, tmp):
     doc = (ROOT / 'docs' / f'internals-{name}.md').read_text()
     blocks = re.findall(r'^```sh\n(.*?)^```$', doc, re.M | re.S)
     assert blocks, name
-    if name in ('index', 'sparse', 'merge'):
+    if name in ('index', 'sparse', 'merge', 'pack'):
         subprocess.run([BIN, 'init'], cwd=work, env=env, check=True)
     for i, script in enumerate(blocks):
-        inside = name in ('index', 'sparse') or (name == 'merge' and i == 0)
+        inside = name in ('index', 'sparse') or (name in ('merge', 'pack') and i == 0)
         print(f'=== {name} example {i + 1} ===', flush=True)
         subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=work if inside else ROOT,
                        env=env, check=True)

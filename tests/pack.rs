@@ -61,11 +61,14 @@ fn verify(s: &Sandbox, path: &Path) -> String {
             .args(["index-pack", "--verify", "--strict"])
             .arg(path),
     );
-    text(success(
-        s.git()
-            .args(["verify-pack", "-v"])
-            .arg(path.with_extension("idx")),
-    ))
+    let idx = path.with_extension("idx");
+    let expected = success(s.git().args(["verify-pack", "-v"]).arg(&idx));
+    assert_eq!(
+        success(s.cogit().args(["verify-pack", "-v"]).arg(&idx)),
+        expected
+    );
+    assert!(success(s.cogit().arg("verify-pack").arg(path)).is_empty());
+    text(expected)
 }
 
 #[test]
@@ -256,6 +259,85 @@ fn reference(base: ObjectId, code: &[u8]) -> Vec<u8> {
     let mut header = vec![0x70 | code.len() as u8];
     header.extend_from_slice(base.as_bytes());
     entry(&header, code)
+}
+
+#[test]
+fn verify_pack_reports_immediate_parents_in_physical_order() {
+    let (s, repo) = fixture();
+    let [a, b, c] = [b"abc", b"bc!", b"c!!"].map(|bytes| Blob::new(bytes.to_vec()).object_id());
+    let append = [3, 3, 0x91, 1, 2, 1, b'!'];
+    // The first entry depends on the second, which depends on the third.
+    let idx = pair(
+        &repo,
+        &[
+            (c, reference(b, &append)),
+            (b, reference(a, &append)),
+            (a, entry(&[0x33], b"abc")),
+        ],
+    );
+    let expected = success(s.git().args(["verify-pack", "-v"]).arg(&idx));
+    assert_eq!(
+        success(s.cogit().args(["verify-pack", "--verbose"])),
+        expected
+    );
+    let report = text(expected);
+    let first: Vec<_> = report.lines().next().unwrap().split_whitespace().collect();
+    assert_eq!(first[0], c.to_string());
+    assert_eq!(first[2], "7"); // program bytes, not the three-byte blob
+    assert_eq!(&first[4..], &["12", "2", &b.to_string()]);
+    assert!(report.contains("chain length = 2: 1 object"));
+    let relative = ".cogit/objects/pack/input.pack";
+    assert_eq!(
+        success(s.cogit().args(["verify-pack", "-v", relative])),
+        success(s.git().args(["verify-pack", "-v", relative]))
+    );
+}
+
+#[test]
+fn verify_pack_never_prints_partial_success_or_uses_loose_copies() {
+    let (s, repo) = fixture();
+    failure(s.cogit().arg("verify-pack"));
+    let path = pair(&repo, &[]);
+    let empty = verify(&s, &path.with_extension("pack"));
+    assert!(empty.ends_with(".pack: ok"));
+    let blob = Blob::new(b"abc".to_vec());
+    let id = repo.objects().write_blob(&blob).unwrap();
+    let good = pair(&repo, &[(id, entry(&[0x33], blob.content()))]);
+    let good_bytes = fs::read(&good).unwrap();
+    // A second pack has valid CRCs and outer checksums but the wrong object.
+    let first = dir(&repo).join("first.idx");
+    for ext in ["idx", "pack"] {
+        fs::copy(good.with_extension(ext), first.with_extension(ext)).unwrap();
+    }
+    let expected = success(s.git().args(["verify-pack", "-v"]).arg(&first).arg(&good));
+    assert_eq!(success(s.cogit().args(["verify-pack", "-v"])), expected);
+    // Git's strict index-pack may consult every copy in the object store.
+    // Capture its result before introducing a deliberately inconsistent copy.
+    let verified = verify(&s, &first.with_extension("pack"));
+    pair(&repo, &[(id, entry(&[0x33], b"bad"))]);
+    assert_eq!(
+        text(success(s.cogit().args(["verify-pack", "-v"]).arg(&first))),
+        verified
+    );
+    failure(s.cogit().args(["verify-pack", "-v"]).arg(&good));
+    failure(s.cogit().args(["verify-pack", "-v"]));
+    failure(s.cogit().arg("verify-pack"));
+    assert_eq!(fs::read(&first).unwrap(), good_bytes);
+    assert_eq!(repo.objects().read_blob(&id).unwrap().content(), b"abc");
+    for ext in ["idx", "pack"] {
+        fs::copy(
+            first.with_extension(ext),
+            s.work.join("outside").with_extension(ext),
+        )
+        .unwrap();
+    }
+    for path in [
+        "outside.idx",
+        ".cogit/objects/pack/missing.idx",
+        ".cogit/objects/pack/first.txt",
+    ] {
+        failure(s.cogit().args(["verify-pack", "-v", path]));
+    }
 }
 
 #[test]

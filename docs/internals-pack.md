@@ -20,6 +20,32 @@ Git instead compresses each **body or delta program** separately and records whe
 
 The [pack API](../src/pack.rs) separates selection from storage. `loose_ids(repo)` enumerates paths; `packed_ids(repo)` verifies every packed copy and returns the union of IDs. With the workspace guard held, pass `repack(repo, &ids)` a `BTreeSet<ObjectId>`. It resolves omitted bases from the sources, builds a self-contained replacement, verifies the exact requested set in memory and returns the pack checksum as an `ObjectId`. It never decides what is reachable. An existing destination must match byte for byte. Publication syncs temporary files and installs the pack before its index without overwriting either. The two publications are **not** a single atomic operation: interruption can leave an orphan, which is reported rather than silently skipped.
 
+## Read a pack report
+
+The index orders objects by ID. The pack orders them by **byte offset**. To see why the distinction matters, run this in a fresh, initialized disposable cogit repository with the release CLI on PATH. No commit or identity is needed.
+
+```sh
+python3 -c 'import random,sys; sys.stdout.buffer.write(random.Random(1).randbytes(8192))' >sample
+cogit hash-object -w sample
+printf change >>sample
+cogit hash-object -w sample
+cogit pack
+set -- .cogit/objects/pack/*.idx
+cogit verify-pack -v "$1" >report
+git --git-dir=.cogit verify-pack -v "$1" >oracle
+cmp report oracle
+cat report
+delta=$(awk 'NF == 7 && $2 == "blob" {print $1}' report)
+test -n "$delta"
+cogit cat-file -s "$delta"
+```
+
+Each object row reads `ID type size packed-bytes offset [depth base-ID]`. Start at offset 12, immediately after `PACK`, the version and the object count. Add each row's packed byte count to find the next offset. The last entry ends 20 bytes before EOF, where the SHA-1 trailer begins. The packed byte count includes the entry header, any base locator and the compressed stream.
+
+**Why is `size` so small for one of these blobs?** For a plain object it counts uncompressed body bytes; for a delta it counts the uncompressed *instructions*, not the reconstructed blob. `cat-file -s` shows the latter. The base ID is the immediate parent of the representation, not necessarily the plain object at the bottom of a chain. It says nothing about commit ancestry. Either version may be chosen as a base.
+
+Without `-v`, success is silent. Omit the path to verify all local pairs in filename order, or pass one `.idx` or `.pack` in this repository's pack directory. Unlike Git, cogit requires a local repository and refuses an empty pack directory, symlinks or unmatched pairs. The [reporter](../src/pack/read.rs) uses the same bounded chain resolution as normal reads, not the loose object store. It retains the offset permutation already used to check entry boundaries, counts depths, and buffers output until **every** selected object verifies. This costs O(number of entries) extra space for verbose output. A corrupt last entry cannot produce a misleading partial success. Verification checks representation and object identity, not reachability; see [check](check.md) for the latter.
+
 ## Reproduce the comparison
 
 From the source root with Rust, Git and Python 3 on macOS or Linux:
@@ -32,7 +58,7 @@ python3 -B scripts/lab_pack.py target/release/cogit
 
 The [tests](../tests/pack.rs) use disposable repositories. Git runs `index-pack --verify --strict`, regenerates the index independently, and runs `verify-pack -v`. Both CLIs run `cat-file -p` without loose copies. In the reverse direction Git creates REF and OFS deltas and forces the 64-bit offset table on small files. Another test keeps just a delta target, discards the source pair **in the fixture only**, and verifies the new pair with Git. Malformed fixtures recompute outer checksums to test failures inside the streams and delta programs.
 
-The [lab](../scripts/lab_pack.py) makes 32 deterministic 128 KiB blobs with a different 16-byte edit in each. It gives Git and cogit the same loose inputs, checks both packs with Git, then selects one ID stored as a delta in both. Separate temporary repositories force loose-only or packed-only reads. Each sample starts a fresh `cogit cat-file -p`, writes 131,072 bytes to a file, and checks them outside the timed interval. The lab alternates order and discards one warm-up per case. It isolates HOME and removes the fixture on exit.
+The [lab](../scripts/lab_pack.py) makes 32 deterministic 128 KiB blobs with a different 16-byte edit in each. It gives Git and cogit the same loose inputs, compares both verbose reports byte for byte with Git, checks that the entry spans plus header and trailer account for the entire pack, then selects one ID stored as a delta in both. Separate temporary repositories force loose-only or packed-only reads. Each sample starts a fresh `cogit cat-file -p`, writes 131,072 bytes to a file, and checks them outside the timed interval. The lab alternates order and discards one warm-up per case. It isolates HOME and removes the fixture on exit.
 
 ### One release run
 

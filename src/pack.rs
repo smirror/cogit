@@ -150,6 +150,51 @@ pub(crate) fn read(root: &Path, id: &ObjectId) -> io::Result<Vec<u8>> {
     ))
 }
 
+/// Verify the selected pairs without falling back to loose objects. Buffer
+/// the report until even the last chain has passed all size and ID checks.
+pub fn verify_pack(repo: &Repository, index: Option<&Path>, verbose: bool) -> io::Result<Vec<u8>> {
+    let root = repo.git_dir().join("objects");
+    let mut paths = indexes(&root)?;
+    if let Some(path) = index {
+        if !matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("idx" | "pack")
+        ) {
+            return Err(invalid("expected a .idx or .pack path"));
+        }
+        // Read only a discovered pair. Never follow a supplied file symlink.
+        let requested = std::path::absolute(path)?.with_extension("idx");
+        let dir = requested.parent().unwrap().canonicalize()?;
+        let selected = dir.join(requested.file_name().unwrap());
+        if !paths.contains(&selected) {
+            return Err(invalid(
+                "pack not found under this repository's objects/pack",
+            ));
+        }
+        paths = BTreeSet::from([selected]);
+    }
+    if paths.is_empty() {
+        return Err(invalid("no local packs; create one with cogit pack"));
+    }
+    let mut out = Vec::new();
+    let mut budget = MAX_WORK;
+    let mut remaining = MAX_COUNT;
+    for path in paths {
+        let pack = load(&path, None)?.unwrap();
+        remaining = remaining
+            .checked_sub(pack.ids().count())
+            .ok_or_else(|| invalid("too many packed objects"))?;
+        if verbose {
+            pack.report(&mut budget, &mut out)?;
+            let label = index.unwrap_or(&path).with_extension("pack");
+            writeln!(out, "{}: ok", label.display())?;
+        } else {
+            pack.verify(&mut budget)?;
+        }
+    }
+    Ok(out)
+}
+
 /// Verify every packed copy, including objects also present loose or in other packs.
 pub fn packed_ids(repo: &Repository) -> io::Result<BTreeSet<ObjectId>> {
     let mut ids = BTreeSet::new();

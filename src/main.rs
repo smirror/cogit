@@ -200,6 +200,14 @@ enum Command {
     },
     /// Pack local objects without deleting loose objects or older packs.
     Pack,
+    /// Verify a local pack pair, or all pairs when no path is given.
+    VerifyPack {
+        /// Show physical offsets, entry sizes, delta bases and chain lengths.
+        #[arg(short, long)]
+        verbose: bool,
+        /// Path to a .idx or .pack file under .cogit/objects/pack.
+        index: Option<PathBuf>,
+    },
     /// Validate HEAD, refs, the index and reachable loose objects without writing.
     Check {
         /// Also validate all loose objects and report unreferenced ones.
@@ -528,6 +536,9 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             Ok(b"Restored tracked changes. Run 'cogit status' to review them.\n".to_vec())
         }
         Command::Pack => cogit::pack::run(&Repository::discover(".")?),
+        Command::VerifyPack { verbose, index } => {
+            cogit::pack::verify_pack(&Repository::discover(".")?, index.as_deref(), verbose)
+        }
         Command::Check { full } => cmd::check::check(full),
         Command::Gc { apply } => cogit::gc::run(&Repository::discover(".")?, apply),
         Command::Recover => {
@@ -670,7 +681,7 @@ fn grouped_help(cli: &clap::Command) -> String {
         let name = sub.get_name();
         let group = match name {
             "write-tree" | "ls-files" | "hash-object" | "cat-file" | "rev-parse"
-            | "commit-tree" | "ls-tree" | "mktree" => 1,
+            | "commit-tree" | "ls-tree" | "mktree" | "pack" | "verify-pack" => 1,
             "check" | "recover" | "gc" | "update-ref" | "completions" => 2,
             _ => 0,
         };
