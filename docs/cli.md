@@ -13,7 +13,7 @@ The [implementation labs](internals.md) require 0.3.0 or later. Match the guides
 In a disposable repository, distinguish commands that inspect storage from commands that write it:
 
 - `update-index --stats` only counts reads. `update-index --refresh` writes verified metadata; `write-tree --stats` still writes trees and can update the [index cache](staging.md).
-- `commit-graph verify` checks an optional [history index](history.md); `commit-graph write` rebuilds it. `pack-refs` compacts names, while `pack` adds an [object pack](objects.md) without removing old copies.
+- `commit-graph verify` checks an optional [history index](history.md); `commit-graph write` builds a single file and `commit-graph write --split` appends a layer. `pack-refs` compacts names, while `pack` adds an [object pack](objects.md) without removing old copies.
 - `check --full` validates objects. `gc` previews a different [reachability calculation](check.md); `gc --apply` can permanently delete data. Neither `undo` nor `recover` reverses it.
 
 ## Try completion for this session

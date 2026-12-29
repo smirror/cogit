@@ -38,8 +38,18 @@ fn supported(path: &str, dir: bool) -> bool {
     if dir {
         return matches!(
             path,
-            "info" | "logs" | "logs/refs" | "refs" | "objects" | "objects/info" | "objects/pack"
+            "info"
+                | "logs"
+                | "logs/refs"
+                | "refs"
+                | "objects"
+                | "objects/info"
+                | "objects/pack"
+                | "objects/info/commit-graphs"
         ) || path.strip_prefix("objects/").is_some_and(|s| hex(s, 2));
+    }
+    if let Some(name) = path.strip_prefix("objects/info/commit-graphs/") {
+        return name == "commit-graph-chain" || layer_id(path).is_some();
     }
     if let Some(rest) = path.strip_prefix("objects/pack/pack-") {
         return matches!(rest.split_once('.'), Some((id, "idx" | "pack")) if hex(id, 40));
@@ -64,6 +74,13 @@ fn supported(path: &str, dir: bool) -> bool {
     ) || ["operation-", "sharedindex."]
         .iter()
         .any(|p| path.strip_prefix(p).is_some_and(|s| hex(s, 40)))
+}
+
+pub(super) fn layer_id(path: &str) -> Option<&str> {
+    let id = path
+        .strip_prefix("objects/info/commit-graphs/graph-")?
+        .strip_suffix(".graph")?;
+    hex(id, 40).then_some(id)
 }
 
 pub(super) fn changed() -> io::Error {

@@ -120,17 +120,17 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
     } else {
         index::read_for_update(repo)?; // refuses a missing nonempty index
     }
+    let layers = files
+        .keys()
+        .filter_map(|p| super::inventory::layer_id(p))
+        .map(oid)
+        .collect::<io::Result<Vec<_>>>()?;
     if files.contains_key("objects/info/commit-graph")
+        || files.contains_key("objects/info/commit-graphs/commit-graph-chain")
         || files.contains_key("commit-graph.checksum")
+        || !layers.is_empty()
     {
-        CommitGraph::verify(repo)?;
-        if files.contains_key("commit-graph.checksum") {
-            let graph = fs::read(repo.git_dir().join("objects/info/commit-graph"))?;
-            let receipt = fs::read(repo.git_dir().join("commit-graph.checksum"))?;
-            if receipt.len() != 20 || !graph.ends_with(&receipt) {
-                return Err(bad());
-            }
-        }
+        CommitGraph::verify_gc(repo, layers)?;
     }
     let mut operations = std::collections::BTreeSet::new();
     for (path, stamp) in files {

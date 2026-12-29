@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 — 2026-12-29
+
+### Update commit graphs in layers
+
+- `commit-graph write --split --changed-paths` appends new commits without rewriting previous layers. `--split=replace` consolidates reachable history into one active layer. `commit-graph verify --split` checks the chain against stored objects.
+- History queries follow cross-layer parents and use available changed-path filters. Invalid optional graphs fall back to traversal. Collection also validates retired layers.
+- The executable comparison measures new bytes and time for append versus consolidation. Smaller writes do not remove the cost of verifying older layers.
+
+Single-file graphs remain supported. Back up the complete repository before conversion. Old layers are retained for readers; consolidation does not reclaim their space. Readers predating split support may refuse maintenance.
+
 ## 0.8.0 — 2026-12-29
 
 ### Resolve and expire reflog entries

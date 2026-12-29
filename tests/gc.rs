@@ -367,3 +367,47 @@ fn paused_replay_blocks_gc_and_completed_replay_remains_reversible() {
         assert_eq!(fs::read(&file).unwrap(), b"topic\n");
     }
 }
+
+#[test]
+fn split_graphs_survive_repacking_and_unknown_or_damaged_layers_stop_gc() {
+    let (s, repo) = fixture();
+    let graph = repo.git_dir().join("objects/info/commit-graphs");
+    let manifest = graph.join("commit-graph-chain");
+    for subject in ["one", "two"] {
+        fs::write(s.work.join("file"), subject).unwrap();
+        success(s.cogit().args(["track", "file"]));
+        success(s.cogit().args(["save", subject]));
+        success(
+            s.cogit()
+                .args(["commit-graph", "write", "--split", "--changed-paths"]),
+        );
+    }
+    let before = files(&graph);
+    let chain = fs::read_to_string(&manifest).unwrap();
+    assert_eq!(chain.lines().count(), 2);
+    let base = graph.join(format!("graph-{}.graph", chain.lines().next().unwrap()));
+    let receipt = repo.git_dir().join("commit-graph.checksum");
+    for path in [&base, &manifest, &receipt] {
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, b"damaged").unwrap();
+        no_change(&s, &repo);
+        fs::write(path, bytes).unwrap();
+    }
+    for name in [
+        "commit-graph-chain.lock".to_owned(),
+        "unknown".to_owned(),
+        format!("graph-{}.graph", "a".repeat(40)),
+    ] {
+        let path = graph.join(name);
+        fs::write(&path, b"unexpected").unwrap();
+        no_change(&s, &repo);
+        fs::remove_file(path).unwrap();
+    }
+    success(s.cogit().args(["gc", "--apply"]));
+    assert_eq!(files(&graph), before);
+    success(s.cogit().args(["commit-graph", "write", "--split=replace"]));
+    success(s.cogit().args(["gc", "--apply"]));
+    success(s.git().args(["commit-graph", "verify"]));
+    fs::write(base, b"damaged retired layer").unwrap();
+    no_change(&s, &repo);
+}
