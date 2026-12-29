@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0 — 2026-12-29
+
+### Collect objects in reftable repositories
+
+- `gc` and `gc --apply` protect live table records and both sides of every surviving log entry, including non-branch names, with either object format. The manifest is locked for the final object-store exchange. The stack itself is not compacted by GC.
+- Unlisted tables, mixed backends and foreign locks block collection. Keep a full backup and use only idle disposable repositories.
+
 ## 0.12.0 — 2026-12-29
 
 ### Choose a native Git object format

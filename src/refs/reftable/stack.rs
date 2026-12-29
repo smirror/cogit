@@ -28,6 +28,17 @@ fn list(repo: &Repository) -> io::Result<String> {
     Ok(names)
 }
 
+pub(crate) fn manifest(repo: &Repository) -> io::Result<BTreeSet<String>> {
+    let mut files = BTreeSet::new();
+    for name in list(repo)?.lines() {
+        range(name)?;
+        if !files.insert(name.to_owned()) {
+            return Err(changed());
+        }
+    }
+    Ok(files)
+}
+
 fn range(name: &str) -> io::Result<(u64, u64)> {
     let bad = || invalid("invalid reftable filename in tables.list");
     let mut parts = name.strip_suffix(".ref").ok_or_else(bad)?.split('-');

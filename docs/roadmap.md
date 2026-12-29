@@ -17,13 +17,15 @@
 - **0.11 — publish refs and logs together.** [Reftable](internals-reftable.md) stores sorted records in a stack, masks old keys with tombstones and compacts the stack without changing live names.
 - **0.12 — follow an object ID through the store.** [Native SHA-256](internals-hash.md) changes tree entries, ref and log values, indexes, pack trailers, history layers and recovery records together. Compare the same workflow with the default SHA-1 layout.
 
+- **0.13 — collect objects under reftable.** [GC](internals-reftable.md#collect-objects-without-compacting-refs) keeps objects reached only by log records and validates the closed stack before publication.
+
 ## Choose a practice repository
 
 | Choice at initialization | What to compare | Boundary |
 | --- | --- | --- |
 | Default: SHA-1 and files | Original loose and packed names, ledger, save and undo; [paired save results](save-cost.md#medium-repositories-the-030-comparison) | Existing repositories keep their format; previous versions need not understand newer optional indexes. |
 | `--object-format=sha256` | 64 instead of 40 hex digits, 48 instead of 36 bytes per graph commit row | Both hashes support files, split and sparse indexes, packs, MIDX and commit graphs. No cross-format object translation. |
-| `--ref-format=reftable` with either hash | One manifest rather than separate names and logs; [Git interoperability and compaction](internals-reftable.md) | Single-entry deletion, not time-based expiry. GC is files-only. |
+| `--ref-format=reftable` with either hash | One manifest rather than separate names and logs; [Git interoperability and compaction](internals-reftable.md) | Single-entry deletion, not time-based expiry. GC requires an idle, fully accounted stack. |
 
 Use `git --git-dir=.cogit rev-parse --show-object-format` and `git --git-dir=.cogit rev-parse --show-ref-format` with recent Git. `init` cannot change either choice. To try another layout, start a new practice repository. Before upgrades stop all writers and back up the worktree and **all** of `.cogit`, including operation records, shelves, shared indexes and optional metadata. Verify a separate restored copy with the matching CLI and `check --full`. Git's `fsck` is a useful comparison, but Git does not protect cogit-only undo roots. Never run Git pruning as a migration step. Follow [recovery](recovery.md) after an interrupted operation.
 

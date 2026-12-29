@@ -4,9 +4,9 @@ mod codec;
 mod stack;
 
 use super::*;
-pub(crate) use stack::init;
 use stack::Stack;
 pub(super) use stack::Writer;
+pub(crate) use stack::{init, manifest};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -124,6 +124,59 @@ impl Records {
         }
         Ok(out)
     }
+}
+
+// Iterate the merged snapshot once. A deleted ref can still have a live
+// log, and native pseudo-refs need not appear under refs/ at all.
+pub(crate) fn visit_roots(
+    repo: &Repository,
+    mut visit: impl FnMut(&str, ObjectId, bool) -> io::Result<()>,
+) -> io::Result<()> {
+    let records = Stack::read(repo)?.records;
+    let store = repo.objects();
+    for (name, (_, value)) in &records.refs {
+        let id = match value {
+            Some(Value::Direct(id, peeled)) => {
+                if let Some(expected) = peeled {
+                    if repo.peel(*id, store.read(id)?)?.0 != *expected || id == expected {
+                        return Err(invalid("invalid reftable peeled target"));
+                    }
+                }
+                *id
+            }
+            Some(Value::Symbolic(_)) => match records.resolve(name)?.id {
+                Some(id) => id,
+                None if name == "HEAD" => continue,
+                None => return Err(invalid("dangling symbolic reference during maintenance")),
+            },
+            None => return Err(changed()),
+        };
+        visit(name, id, false)?;
+    }
+    for ((name, _), log) in records.logs {
+        let log = log.ok_or_else(changed)?;
+        for id in [log.old, log.new] {
+            if !id.is_zero() {
+                visit(&name, id, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// Native writers do not take cogit's object-store guard. Hold their
+// manifest lock across the final inventory comparison and object swap.
+pub(crate) fn with_manifest_lock<T>(
+    repo: &Repository,
+    verify: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    publish: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let lock = RefLock::lock_path(repo, "reftable/tables.list", false)?;
+    verify(&repo.git_dir().join("reftable/tables.list.lock"))?;
+    if !lock.owns_lock()? || lock.file.metadata()?.len() != 0 {
+        return Err(changed());
+    }
+    publish()
 }
 
 pub(super) fn read_value(repo: &Repository, name: &str) -> io::Result<Option<String>> {
