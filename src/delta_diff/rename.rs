@@ -28,7 +28,31 @@ fn missing<'a>(a: &'a Snapshot, b: &Snapshot) -> BTreeMap<ObjectId, Vec<&'a [u8]
 pub fn renames<'a>(
     old: &'a Snapshot,
     new: &'a Snapshot,
+    read: impl FnMut(&[u8], &Tracked) -> io::Result<Blob>,
+) -> io::Result<Vec<Rename<'a>>> {
+    detect(old, new, read, None)
+}
+
+/// History must distinguish a new path from a skipped similarity search.
+/// Exact groups need no scoring; otherwise account for repeated signature scans.
+pub fn rename_source<'a>(
+    old: &'a Snapshot,
+    new: &'a Snapshot,
+    path: &[u8],
+    remaining: &mut usize,
+    read: impl FnMut(&[u8], &Tracked) -> io::Result<Blob>,
+) -> io::Result<Option<&'a [u8]>> {
+    Ok(detect(old, new, read, Some((path, remaining)))?
+        .into_iter()
+        .find(|pair| pair.to == path)
+        .map(|pair| pair.from))
+}
+
+fn detect<'a>(
+    old: &'a Snapshot,
+    new: &'a Snapshot,
     mut read: impl FnMut(&[u8], &Tracked) -> io::Result<Blob>,
+    mut history: Option<(&[u8], &mut usize)>,
 ) -> io::Result<Vec<Rename<'a>>> {
     let mut removed = missing(old, new);
     let mut added = missing(new, old);
@@ -51,8 +75,16 @@ pub fn renames<'a>(
     // Bound quadratic work without weakening exact detection.
     if sources.is_empty()
         || targets.is_empty()
-        || sources.len().saturating_mul(targets.len()) > 10_000
+        || history
+            .as_ref()
+            .is_some_and(|(path, _)| !targets.contains(path))
     {
+        return Ok(found);
+    }
+    if sources.len().saturating_mul(targets.len()) > 10_000 {
+        if history.is_some() {
+            return Err(io::Error::other("rename candidate limit exceeded"));
+        }
         return Ok(found);
     }
     let mut right = Vec::new();
@@ -65,6 +97,11 @@ pub fn renames<'a>(
         let Some(left) = Signature::new(&read(from, &old[from])?) else {
             continue;
         };
+        if let Some((_, remaining)) = &mut history {
+            **remaining = remaining
+                .checked_sub(left.size.saturating_mul(targets.len()))
+                .ok_or_else(|| io::Error::other("rename comparison limit exceeded"))?;
+        }
         for (j, target) in right.iter().enumerate() {
             let Some(target) = target else { continue };
             let score = left.similarity(target);

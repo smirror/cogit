@@ -37,6 +37,10 @@ In the [history lab](internals-graph.md), try `cogit log --topo-order` on branch
 
 `cogit commit-graph write --changed-paths` builds a separate index from HEAD and refs, including generation numbers and optional changed-path Bloom filters. `cogit commit-graph verify` checks it against stored objects. Compare path history before and after building it: a negative filter can skip a tree comparison, but a positive still needs checking. Missing or unusable graph data falls back to ordinary traversal. New commits need not be in the index to appear in the log.
 
+## Trace a saved line
+
+Use `cogit blame [REV] -- PATH` with a repository-relative path. The default revision is HEAD, even when the file has unsaved changes. The columns are original commit ID, original name, original and final line numbers, and content. An exact rename can leave every line attributed to an earlier name. `--line-porcelain` prints Git-style headers, filenames and content, not full Git metadata. See [the blame lab](internals-blame.md) for merges, ambiguous alignments and resource limits.
+
 ## Follow a name instead of a parent
 
 `cogit reflog` shows HEAD movements newest first. Use `cogit reflog main` for a branch or `cogit reflog refs/tags/release` for a tag. A switch can move HEAD between branches at the **same** ID. The displayed `HEAD@{0}` is a label, not supported revision syntax. The [undo cursor](operations.md) also tracks file and index changes; a reflog does not.

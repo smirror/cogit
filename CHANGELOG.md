@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 — 2026-12-29
+
+### Trace saved lines with blame
+
+- `cogit blame [REV] [--] PATH` reports the originating commit, path and line number alongside each final line. The default is saved HEAD, not unsaved edits.
+- Follow unambiguous file moves and both parents of a merge. `--line-porcelain` provides headers, filenames and content for comparison with Git. Repeated lines may admit different correct alignments.
+- The read-only walk rejects binary content, missing inputs and excessive work without printing partial answers. The new lab compares a renamed file and a local edit with Git.
+
+No repository migration is needed. Use the matching source guides and keep a complete backup when upgrading.
+
 ## 0.5.0 — 2026-12-29
 
 ### Merge across criss-cross histories

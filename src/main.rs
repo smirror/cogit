@@ -258,6 +258,8 @@ enum Command {
         #[arg(default_value = "HEAD")]
         revision: String,
     },
+    /// Trace each saved text line to its original commit, path and line number.
+    Blame(cmd::blame::Blame),
     /// Show each reachable commit once, breadth first in parent order.
     #[command(visible_alias = "history")]
     Log {
@@ -564,6 +566,7 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         Command::CherryPick(args) => cmd::replay::run("cherry-pick", args),
         Command::Rebase(args) => cmd::replay::run("rebase", args),
         Command::Show { revision } => cmd::log::show(&revision),
+        Command::Blame(args) => cmd::blame::run(args),
         Command::Status => cmd::daily::status(false),
         Command::Diff {
             cached,
