@@ -101,7 +101,7 @@ enum Command {
     /// Apply one commit's change to this branch, preserving the author.
     CherryPick(cmd::replay::Replay),
     /// Replay a linear, unpublished series onto another commit.
-    Rebase(cmd::replay::Replay),
+    Rebase(cmd::replay::Rebase),
     /// Compatibility: pick the current version for the next commit.
     #[command(hide = true, alias = "add")]
     Pick(Paths),
@@ -563,8 +563,8 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             option_message,
         } => cmd::rewrite::amend(message.or(option_message)),
         Command::Unsave => cmd::rewrite::unsave(),
-        Command::CherryPick(args) => cmd::replay::run("cherry-pick", args),
-        Command::Rebase(args) => cmd::replay::run("rebase", args),
+        Command::CherryPick(args) => cmd::replay::cherry_pick(args),
+        Command::Rebase(args) => cmd::replay::rebase(args),
         Command::Show { revision } => cmd::log::show(&revision),
         Command::Blame(args) => cmd::blame::run(args),
         Command::Status => cmd::daily::status(false),

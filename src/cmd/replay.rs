@@ -1,5 +1,6 @@
 //! Replay trees, never edit old commits. Keep one original checkout until
 //! the complete new tip is ready. A conflict therefore has nothing to roll back.
+mod interactive;
 use super::{commit_tree, merge};
 use clap::{Args, ValueEnum};
 use cogit::index::{self, Snapshot, Stages};
@@ -7,6 +8,8 @@ use cogit::object::{commit::Commit, Object, ObjectId};
 use cogit::repository::Repository;
 use cogit::workspace::Workspace;
 use cogit::{snapshot, work};
+pub use interactive::Rebase;
+use interactive::{Options, Phase, Step};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -26,7 +29,7 @@ enum Side {
 pub struct Replay {
     /// Commit to pick, or new base for a local linear branch.
     revision: Option<String>,
-    /// Resume the stopped patch using an explicit conflict resolution.
+    /// Resume a stopped patch or retry publication.
     #[arg(long = "continue")]
     resume: bool,
     /// Discard the pending plan, keeping the original checkout.
@@ -47,7 +50,9 @@ struct Plan {
     original: String,
     parent: String,
     // Newest first: pop the oldest pending commit.
-    pending: Vec<String>,
+    pending: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interactive: Option<Phase>,
     ready: bool,
 }
 fn invalid(msg: &str) -> io::Error {
@@ -69,6 +74,7 @@ impl Plan {
         ws: &Workspace<'_>,
         action: &str,
         revision: &str,
+        interactive: bool,
     ) -> io::Result<Self> {
         let tip = ws.head.local_tip()?;
         let (onto, _) = repo.peeled_revision(revision)?;
@@ -77,7 +83,7 @@ impl Plan {
             if commit(repo, onto)?.parents().len() > 1 {
                 return Err(invalid("cannot cherry-pick a merge without a mainline"));
             }
-            pending.push(onto.to_string());
+            pending.push(Step::Pick(onto.to_string()));
             tip
         } else {
             // Walk the target DAG once, then stop at the first common commit
@@ -91,7 +97,7 @@ impl Plan {
             }
             let mut current = tip;
             while !upstream.contains(&current) {
-                pending.push(current.to_string());
+                pending.push(Step::Pick(current.to_string()));
                 let c = commit(repo, current)?;
                 let [parent] = c.parents() else {
                     return Err(invalid(
@@ -100,7 +106,10 @@ impl Plan {
                 };
                 current = *parent;
             }
-            if current == onto {
+            if interactive && pending.is_empty() {
+                return Err(invalid("no local commits to edit"));
+            }
+            if !interactive && current == onto {
                 return Err(invalid("already based on that commit"));
             }
             onto
@@ -111,6 +120,7 @@ impl Plan {
             original: tip.to_string(),
             parent: parent.to_string(),
             pending,
+            interactive: None,
             ready: false,
         })
     }
@@ -119,7 +129,14 @@ impl Plan {
     }
     fn read(repo: &Repository, action: &str) -> io::Result<Self> {
         let plan: Plan = super::state::read(repo, STATE)?;
-        if plan.action != action || plan.ready != plan.pending.is_empty() {
+        if plan.action != action
+            || plan.ready != plan.pending.is_empty()
+            || matches!(plan.interactive, Some(Phase::Editing(_)))
+                && !matches!(plan.pending.last(), Some(Step::Edit(_)))
+            || plan.interactive.is_some() && action != "rebase"
+            || plan.interactive.is_none()
+                && plan.pending.iter().any(|s| !matches!(s, Step::Pick(_)))
+        {
             return Err(invalid("wrong command or inconsistent pending replay"));
         }
         Ok(plan)
@@ -178,7 +195,89 @@ fn resolve(
     Ok(Ok(resolved))
 }
 
-pub fn run(action: &str, options: Replay) -> io::Result<Vec<u8>> {
+impl Plan {
+    /// Replay as far as the next edit or conflict without touching the checkout.
+    fn apply(
+        &mut self,
+        repo: &Repository,
+        options: &Replay,
+        recorded: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let action = self.action.as_str();
+        let mut allow = options.resume && !matches!(self.interactive, Some(Phase::Running));
+        let mut parent = parse(&self.parent)?;
+        while let Some(step) = self.pending.last() {
+            let id = parse(step.id())?;
+            let patch = commit(repo, id)?;
+            // As in Git's interactive sequencer, preserve an unchanged prefix,
+            // including the original committer and ID, even with a new identity.
+            if self.interactive.is_some()
+                && matches!(step, Step::Pick(_))
+                && patch.parents() == [parent]
+            {
+                parent = id;
+                self.parent = id.to_string();
+                self.pending.pop();
+                continue;
+            }
+            if patch.parents().len() > 1 {
+                return Err(invalid("replaying a merge is not supported"));
+            }
+            let base = snapshot::from_tip(repo, patch.parents().first().copied())?;
+            let ours = snapshot::from_commit(repo, parent)?;
+            let theirs = snapshot::from_tree(repo, patch.tree())?;
+            let stages = merge::combine_lines(repo, &base, &ours, &theirs)?;
+            let files = match resolve(repo, stages, options, allow)? {
+                Ok(files) => files,
+                Err(paths) => {
+                    if self.interactive.is_some() {
+                        self.interactive = Some(Phase::Conflict);
+                    }
+                    self.save(repo, !recorded)?;
+                    return Err(io::Error::other(format!("{action} conflict in {paths}; checkout unchanged. Use cogit {action} --continue --take ours|theirs|delete, --continue --file PATH, or --abort")));
+                }
+            };
+            let tree = snapshot::write_tree(repo, &files)?;
+            let (parents, source) = match step {
+                Step::Edit(_) => return self.stop_edit(repo, tree).map(Some),
+                Step::Fixup(_) => {
+                    let previous = commit(repo, parent)?;
+                    (previous.parents().to_vec(), previous)
+                }
+                Step::Pick(_) => (vec![parent], patch),
+            };
+            let next = Commit::new(
+                tree,
+                parents,
+                source.author().clone(),
+                commit_tree::committer(repo)?,
+                source.message().to_vec(),
+            )?;
+            parent = repo.objects().write(&Object::Commit(next))?;
+            self.parent = parent.to_string();
+            self.pending.pop();
+            // Checkpoint explicit choices before attempting the following patch.
+            if allow && self.interactive.is_some() {
+                self.interactive = Some(Phase::Running);
+                if !self.pending.is_empty() {
+                    self.save(repo, false)?;
+                }
+            }
+            allow = false;
+        }
+        Ok(None)
+    }
+}
+
+pub fn cherry_pick(options: Replay) -> io::Result<Vec<u8>> {
+    run("cherry-pick", options, Options::default())
+}
+
+pub fn rebase(options: Rebase) -> io::Result<Vec<u8>> {
+    run("rebase", options.replay, options.interactive)
+}
+
+fn run(action: &str, options: Replay, edit: Options) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let resuming = options.abort || options.resume;
     let ws = if resuming {
@@ -187,7 +286,7 @@ pub fn run(action: &str, options: Replay) -> io::Result<Vec<u8>> {
         Workspace::begin(&repo)?
     };
     let mut plan = if let Some(spec) = &options.revision {
-        Plan::start(&repo, &ws, action, spec)?
+        Plan::start(&repo, &ws, action, spec, edit.plan || edit.todo.is_some())?
     } else {
         Plan::read(&repo, action)?
     };
@@ -196,62 +295,77 @@ pub fn run(action: &str, options: Replay) -> io::Result<Vec<u8>> {
     if ws.head.target() != plan.branch {
         return Err(invalid("branch changed during replay"));
     }
-    if plan.ready && (options.take.is_some() || options.file.is_some()) {
+    let resolution = options.take.is_some() || options.file.is_some();
+    if plan.ready && resolution {
         return Err(invalid(
             "resolution already saved; retry --continue without --file or --take",
         ));
     }
-    if plan.ready && head == parse(&plan.parent)? {
-        fs::remove_file(marker)?;
-        return Ok(b"Replay was already published. Use cogit undo to reverse it.\n".to_vec());
+    if edit.message.is_some() && !matches!(plan.interactive, Some(Phase::Editing(_))) {
+        return Err(invalid("--split and --message require an edit stop"));
     }
-    if options.abort {
-        fs::remove_file(marker)?;
-        return Ok(b"Discarded replay plan; no working files changed.\n".to_vec());
+    let published = plan.ready && head == parse(&plan.parent)?;
+    // Legacy replay abort only forgets its conflict. Interactive state can
+    // also contain private commits; never discard that progress on drift.
+    if !published
+        && head != parse(&plan.original)?
+        && (!options.abort || plan.interactive.is_some())
+    {
+        return Err(invalid("HEAD changed during replay; review the new tip"));
     }
-    if head != parse(&plan.original)? {
-        return Err(invalid(
-            "HEAD changed during replay; abort and review the new tip",
-        ));
+    if options.abort || published {
+        if plan.interactive.is_some() {
+            if published && options.abort {
+                return Err(invalid(
+                    "already published; use --continue to finish, then undo",
+                ));
+            }
+            ws.discard_replay()?;
+        } else {
+            fs::remove_file(marker)?;
+        }
+        return Ok(if published {
+            b"Replay was already published. Use cogit undo to reverse it.\n".to_vec()
+        } else {
+            b"Discarded replay plan; no working files changed.\n".to_vec()
+        });
     }
     ws.ensure_clean()?;
-    let mut allow = options.resume;
-    let mut parent = parse(&plan.parent)?;
-    while let Some(id) = plan.pending.last() {
-        let patch = commit(&repo, parse(id)?)?;
-        if patch.parents().len() > 1 {
-            return Err(invalid("replaying a merge is not supported"));
-        }
-        let base = snapshot::from_tip(&repo, patch.parents().first().copied())?;
-        let ours = snapshot::from_commit(&repo, parent)?;
-        let theirs = snapshot::from_tree(&repo, patch.tree())?;
-        let stages = merge::combine_lines(&repo, &base, &ours, &theirs)?;
-        let files = match resolve(&repo, stages, &options, allow)? {
-            Ok(files) => files,
-            Err(paths) => {
-                plan.save(&repo, !resuming)?;
-                return Err(io::Error::other(format!("{action} conflict in {paths}; checkout unchanged. Use cogit {action} --continue --take ours|theirs|delete, --continue --file PATH, or --abort")));
-            }
-        };
-        allow = false;
-        let tree = snapshot::write_tree(&repo, &files)?;
-        let next = Commit::new(
-            tree,
-            vec![parent],
-            patch.author().clone(),
-            commit_tree::committer(&repo)?,
-            patch.message().to_vec(),
-        )?;
-        parent = repo.objects().write(&Object::Commit(next))?;
-        plan.parent = parent.to_string();
-        plan.pending.pop();
+    if edit.plan {
+        return plan.list(&repo);
     }
-    if resuming {
+    if let Some(path) = &edit.todo {
+        plan.reorder(&repo, path)?;
+    }
+    let recorded = resuming || plan.interactive.is_some();
+    if resolution && matches!(plan.interactive, Some(Phase::Running | Phase::Editing(_))) {
+        return Err(invalid("--take and --file require a conflict stop"));
+    }
+    if let Some(Phase::Editing(tree)) = &plan.interactive {
+        let tree = parse(tree)?;
+        if let Some(stop) = edit.edit(&repo, &mut plan, tree)? {
+            return Ok(stop);
+        }
+        if !plan.pending.is_empty() {
+            plan.save(&repo, false)?;
+        }
+    }
+    if let Some(stop) = plan.apply(&repo, &options, recorded)? {
+        return Ok(stop);
+    }
+    let parent = parse(&plan.parent)?;
+    if plan.interactive.is_some() && head == parent {
+        // Unchanged order and metadata can reproduce the exact original ID.
+        // Do not create a fictitious undo operation or ambiguous ready state.
+        ws.discard_replay()?;
+        return Ok(format!("{parent}\n").into_bytes());
+    }
+    if recorded {
         plan.ready = true;
         plan.save(&repo, false)?;
     }
     ws.replay_checkout(parent, action)?;
-    if resuming {
+    if recorded {
         let _guard = Workspace::resume_replay(&repo)?;
         if Plan::read(&repo, action)? == plan {
             fs::remove_file(marker)?;

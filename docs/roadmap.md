@@ -10,8 +10,9 @@
 - **0.4 — merge across file moves.** Compare [three-way merging after rename detection](internals-merge.md#when-an-edit-follows-a-move) with the path-only control, including ambiguous candidates and the unmerged stages.
 - **0.5 — merge a history with more than one best base.** Construct a [criss-cross history](internals-merge.md#two-best-bases), then compare real common ancestors with a recursively synthesized snapshot.
 - **0.6 — trace individual lines.** [Blame](internals-blame.md) combines parent order, rename detection and shortest edit scripts to attribute saved text.
+- **0.7 — edit a private series.** [Interactive rebase](internals-interactive.md) reorders, combines and splits local changes while keeping the original checkout until publication.
 
-Next topics, in order: interactive rebase, reflog selectors and expiry, split commit graphs, multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
+Next topics, in order: reflog selectors and expiry, split commit graphs, multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
 
 ## Feature releases
 

@@ -1,5 +1,5 @@
 mod common;
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, interrupt_before_cursor, success, success_with_input, Sandbox};
 use std::fs;
 
 fn setup() -> Sandbox {
@@ -311,37 +311,6 @@ fn native_ambiguity_and_stale_packed_compare_and_swap_are_not_mutations() {
         success(s.cogit().args(["rev", "refs/tags/shared"])),
         format!("{id}\n").as_bytes()
     );
-}
-
-fn interrupt_before_cursor(s: &Sandbox, before: &[u8], after: &[u8]) {
-    use sha1::{Digest, Sha1};
-    let dir = s.work.join(".cogit");
-    let cursor = dir.join("operations");
-    let decode = |bytes: &[u8]| {
-        serde_json::from_slice::<serde_json::Value>(&bytes[..bytes.len() - 20]).unwrap()
-    };
-    let next = decode(after);
-    let id = next["undo"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()
-        .as_str()
-        .unwrap();
-    // Reconstitute the workspace's crash point between publishing the ref
-    // and publishing the cursor, using its own immutable operation record.
-    let mut record = fs::read(dir.join(format!("operation-{id}"))).unwrap();
-    let offset = record
-        .windows(b"{\"action\":".len())
-        .position(|w| w == b"{\"action\":")
-        .unwrap();
-    let mut details = decode(&record[offset..]);
-    details["transition"] = serde_json::json!([decode(before), next]);
-    record.truncate(offset);
-    serde_json::to_writer(&mut record, &details).unwrap();
-    record.extend(Sha1::digest(&record));
-    fs::write(dir.join("worktree-recovery"), record).unwrap();
-    fs::write(cursor, before).unwrap();
 }
 
 #[test]
