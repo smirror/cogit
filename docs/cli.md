@@ -6,6 +6,16 @@ by daily work, learning Git storage, and maintenance. `cogit help restore` and
 and return a nonzero status. If a file is in the way, move it aside, inspect
 `cogit status` and retry; do not delete an unfamiliar lock or journal.
 
+## Check which build you are running
+
+The [implementation labs](internals.md) are in the evolving checkout, not the published v0.2.1 release. Both can report `0.2.1`. After `cargo build --locked` at the source root, compare `./target/debug/cogit --help` with `cogit --help` on your `PATH`. Use the same binary throughout a lab.
+
+In a disposable repository, distinguish commands that inspect storage from commands that write it:
+
+- `update-index --stats` only counts reads. `update-index --refresh` writes verified metadata; `write-tree --stats` still writes trees and can update the [index cache](staging.md).
+- `commit-graph verify` checks an optional [history index](history.md); `commit-graph write` rebuilds it. `pack-refs` compacts names, while `pack` adds an [object pack](objects.md) without removing old copies.
+- `check --full` validates objects. `gc` previews a different [reachability calculation](check.md); `gc --apply` can permanently delete data. Neither `undo` nor `recover` reverses it.
+
 ## Try completion for this session
 
 Build or install the binary first. The examples assume `cogit` is on `PATH`.

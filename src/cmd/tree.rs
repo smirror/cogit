@@ -6,7 +6,7 @@ use std::io::{self, Read};
 
 pub fn ls_tree(revision: &str, nul: bool) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
-    let object = match repo.revision(revision)?.1 {
+    let object = match repo.peeled_revision(revision)?.1 {
         Object::Commit(commit) => repo.objects().read(&commit.tree())?,
         other => other,
     };

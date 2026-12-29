@@ -20,6 +20,9 @@ def inject(src):
     def before(name, old, statement):
         replace(name, old, statement + "\n" + old)
 
+    def after(name, old, statement):
+        replace(name, old, old + "\n" + statement)
+
     shutil.copyfile(Path(__file__).with_name("probe.rs"), src / "probe.rs")
     before("lib", "pub mod branch;", "pub mod probe;")
     replace(
@@ -67,12 +70,32 @@ def inject(src):
         "recovering: bool) -> io::Result<File>",
         "recovering: bool) -> io::Result<crate::probe::Guard>",
     )
+    # Newer workspaces pass the lock through helpers before storing it.
+    if "fn guard_inner(" in (src / "workspace.rs").read_text():
+        for site in [
+            "fn merge_guard(repo: &Repository) -> io::Result<File>",
+            "resuming: Option<&str>) -> io::Result<File>",
+            "fn guarded(repo: &'a Repository, guard: File)",
+            "fn into_merge_guard(self) -> File",
+        ]:
+            replace("workspace", site, site.replace("File", "crate::probe::Guard"))
     replace("workspace", "Ok(dir)", "Ok(crate::probe::Guard(dir,acquired))")
     replace("workspace", "_guard: File,", "_guard: crate::probe::Guard,")
+    # Count verified loose reads before decoding, not at the pack fallback.
+    if "fn read_loose_raw(" in (src / "object/store.rs").read_text():
+        loose_site = "crate::pack::split_raw(&raw)?;"
+        packed = "crate::pack::read(&self.root, object_id)"
+        replace(
+            "object/store",
+            packed,
+            packed + ".inspect(|raw| crate::probe::read(raw,*object_id,None))",
+        )
+    else:
+        loose_site = "Object::decode(raw)"
     before(
         "object/store",
-        "Object::decode(raw)",
-        "crate::probe::read(&raw,*object_id,compressed_size);",
+        loose_site,
+        "crate::probe::read(&raw,*object_id,Some(compressed_size));",
     )
     before(
         "object/store",
@@ -91,16 +114,40 @@ def inject(src):
         "let blob = Blob::new(bytes);",
         'crate::probe::add("work_reads",1);crate::probe::add("work_bytes",bytes.len() as u64);',
     )
-    replace(
-        "index",
-        "decode(&fs::read(path)?).map(Some)",
-        '{let data=fs::read(path)?;crate::probe::add("index_read_bytes",data.len() as u64);decode(&data).map(Some)}',
-    )
-    replace(
-        "index",
-        "self.file.write_all(&encode(entries)?)?;",
-        'let data=encode(entries)?;crate::probe::add("index_write_bytes",data.len() as u64);self.file.write_all(&data)?;',
-    )
+    if "impl Loaded {" in (src / "index.rs").read_text():
+        # Count file payloads, not the standalone snapshots in journals.
+        after(
+            "index",
+            "std::io::Read::read_to_end(&mut file, &mut bytes)?;",
+            'crate::probe::add("index_read_bytes",bytes.len() as u64);',
+        )
+        before(
+            "index",
+            "self.file.write_all(bytes)?;",
+            'crate::probe::add("index_write_bytes",bytes.len() as u64);',
+        )
+        # Shared-base traffic is a subset of the aggregate index counters.
+        for insert, direction, site in [
+            (after, "read", "file.read_to_end(&mut bytes)?;"),
+            (before, "write", "temp.write_all(&bytes)?;"),
+        ]:
+            insert(
+                "index/split",
+                site,
+                f'crate::probe::add("index_{direction}_bytes",bytes.len() as u64);'
+                f'crate::probe::add("shared_index_{direction}_bytes",bytes.len() as u64);',
+            )
+    else:
+        replace(
+            "index",
+            "decode(&fs::read(path)?).map(Some)",
+            '{let data=fs::read(path)?;crate::probe::add("index_read_bytes",data.len() as u64);decode(&data).map(Some)}',
+        )
+        replace(
+            "index",
+            "self.file.write_all(&encode(entries)?)?;",
+            'let data=encode(entries)?;crate::probe::add("index_write_bytes",data.len() as u64);self.file.write_all(&data)?;',
+        )
     before(
         "workspace",
         "temp.write_all(&bytes)?;",

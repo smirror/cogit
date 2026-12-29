@@ -1,6 +1,10 @@
 pub mod branch;
+pub mod delta_diff;
+pub mod gc;
+pub mod graph;
 pub mod index;
 pub mod object;
+pub mod pack;
 pub mod refs;
 pub mod repository;
 pub mod snapshot;

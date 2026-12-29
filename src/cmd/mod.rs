@@ -7,5 +7,7 @@ pub mod hash_object;
 pub mod init;
 pub mod log;
 pub mod merge;
+pub mod replay;
 pub mod rewrite;
+mod state;
 pub mod tree;

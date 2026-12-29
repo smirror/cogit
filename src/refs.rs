@@ -1,8 +1,12 @@
-//! Loose references. Every ref path is relative to a validated repository;
+//! Git files backend. Every ref path is relative to a validated repository;
 //! never let a symbolic ref or a filesystem symlink escape that directory.
+mod packed;
+mod reflog;
 use crate::object::store::ObjectStore;
 use crate::object::{Object, ObjectId};
 use crate::repository::Repository;
+use packed::{Packed, Removal};
+use reflog::{HeadLogs, Logs};
 use rustix::fs::{mkdirat, open, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use std::fs::{self, File};
@@ -46,7 +50,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message.into())
 }
 
-fn validate(name: &str) -> io::Result<()> {
+pub(crate) fn validate(name: &str) -> io::Result<()> {
     if name == "HEAD" {
         return Ok(());
     }
@@ -69,10 +73,25 @@ fn validate(name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// APFS may open `Main` for `main`, but packed names are byte-exact. Ask
+/// the kernel for the opened component instead of scanning all its siblings.
+#[cfg(target_vendor = "apple")]
+fn exact_component(fd: &impl std::os::fd::AsFd, expected: &str) -> io::Result<()> {
+    // Even ENOENT here is not an absent loose name: open already succeeded.
+    let path = rustix::fs::getpath(fd)
+        .map_err(|e| invalid(format!("cannot verify ref component {expected:?}: {e}")))?;
+    if path.as_bytes().rsplit(|b| *b == b'/').next() != Some(expected.as_bytes()) {
+        return Err(invalid(format!(
+            "use the exact spelling of ref component {expected:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// Open one component at a time without following links. Keep the directory
 /// descriptor for both creating the lock and publishing it by rename.
-fn parent<'a>(repo: &Repository, name: &'a str, create: bool) -> io::Result<(File, &'a str)> {
-    validate(name)?;
+/// Internal paths are fixed strings or derived from a validated ref name.
+fn path_parent<'a>(repo: &Repository, name: &'a str, create: bool) -> io::Result<(File, &'a str)> {
     let mut dir = open(repo.git_dir(), DIRECTORY, Mode::empty())?;
     let mut components = name.split('/');
     let leaf = components.next_back().unwrap();
@@ -87,25 +106,39 @@ fn parent<'a>(repo: &Repository, name: &'a str, create: bool) -> io::Result<(Fil
             }
             result => result?,
         };
+        #[cfg(target_vendor = "apple")]
+        exact_component(&dir, part)?;
     }
     Ok((dir.into(), leaf))
 }
 
+// The recovery journal stores *logical* values, not the storage layout.
+// A repack by Git must not look like an interrupted deletion.
 pub(crate) fn loose_value(repo: &Repository, name: &str) -> io::Result<Option<String>> {
     match read_loose(repo, name) {
         Ok(value) => Ok(Some(value)),
-        Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => {
+            Packed::read(repo)?.lookup(name)
+        }
         Err(e) => Err(e),
     }
 }
 
-fn read_loose(repo: &Repository, name: &str) -> io::Result<String> {
-    let (dir, leaf) = parent(repo, name, false)?;
+fn regular(repo: &Repository, path: &str) -> io::Result<File> {
+    let (dir, leaf) = path_parent(repo, path, false)?;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let file = File::from(openat(dir, leaf, flags, Mode::empty())?);
+    #[cfg(target_vendor = "apple")]
+    exact_component(&file, leaf)?;
     if !file.metadata()?.is_file() {
-        return Err(invalid("expected a regular loose ref file"));
+        return Err(invalid(format!("expected a regular file: {path}")));
     }
+    Ok(file)
+}
+
+fn read_loose(repo: &Repository, name: &str) -> io::Result<String> {
+    validate(name)?;
+    let file = regular(repo, name)?;
     let mut line = String::new();
     file.take(MAX_REF_BYTES + 1).read_to_string(&mut line)?;
     if line.len() as u64 > MAX_REF_BYTES {
@@ -122,28 +155,13 @@ impl Repository {
         ObjectStore::new(self.git_dir().join("objects"))
     }
 
-    /// Resolve symbolic chains. A missing loose target is distinct from a
-    /// malformed ref or a target which might be present only in packed-refs.
+    /// Resolve symbolic chains. Only absence allows a fallback to packed-refs.
     pub fn resolve_ref(&self, name: &str) -> io::Result<ResolvedRef> {
         let mut chain = vec![name.to_owned()];
         loop {
             let current = chain.last().unwrap();
-            let line = match read_loose(self, current) {
-                Err(e) if e.kind() == ErrorKind::NotFound && current != "HEAD" => {
-                    match fs::symlink_metadata(self.git_dir().join("packed-refs")) {
-                        Ok(_) => {
-                            return Err(io::Error::new(
-                                ErrorKind::Unsupported,
-                                "packed-refs unsupported; cannot determine missing loose ref",
-                            ))
-                        }
-                        Err(e) if e.kind() == ErrorKind::NotFound => {
-                            return Ok(ResolvedRef { chain, id: None })
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                other => other?,
+            let Some(line) = loose_value(self, current)? else {
+                return Ok(ResolvedRef { chain, id: None });
             };
             if let Some(next) = line.strip_prefix("ref: ") {
                 if !next.starts_with("refs/")
@@ -170,27 +188,29 @@ impl Repository {
 
     /// Resolve short names only when a branch and a tag cannot be confused.
     pub fn revision(&self, spec: &str) -> io::Result<(ObjectId, Object)> {
+        let commit = spec.ends_with("^{commit}");
+        let peeled = spec
+            .strip_suffix("^{commit}")
+            .or_else(|| spec.strip_suffix("^{}"));
+        let spec = peeled.unwrap_or(spec);
         let id = if let Ok(id) = spec.parse::<ObjectId>() {
             id
         } else {
-            let name = if spec == "HEAD" || spec.starts_with("refs/") {
-                spec.to_owned()
+            let resolved = if spec == "HEAD" || spec.starts_with("refs/") {
+                self.resolve_ref(spec)?
             } else {
-                let branch = format!("refs/heads/{spec}");
-                let tag = format!("refs/tags/{spec}");
-                let has_branch = self.resolve_ref(&branch)?.id.is_some();
-                match self.resolve_ref(&tag) {
-                    Ok(t) if t.id.is_some() && has_branch => {
+                let branch = self.resolve_ref(&format!("refs/heads/{spec}"))?;
+                let tag = self.resolve_ref(&format!("refs/tags/{spec}"))?;
+                match (branch.id, tag.id) {
+                    (Some(_), Some(_)) => {
                         return Err(invalid(
                             "ambiguous name; specify refs/heads/... or refs/tags/...",
                         ))
                     }
-                    Ok(t) if t.id.is_some() => tag,
-                    Err(e) if !(has_branch && e.kind() == ErrorKind::Unsupported) => return Err(e),
+                    (_, Some(_)) => tag,
                     _ => branch,
                 }
             };
-            let resolved = self.resolve_ref(&name)?;
             resolved.id.ok_or_else(|| {
                 io::Error::new(
                     ErrorKind::NotFound,
@@ -201,7 +221,52 @@ impl Repository {
                 )
             })?
         };
-        Ok((id, self.objects().read(&id)?))
+        let object = self.objects().read(&id)?;
+        if peeled.is_none() {
+            return Ok((id, object));
+        }
+        let result = self.peel(id, object)?;
+        if commit && !matches!(result.1, Object::Commit(_)) {
+            return Err(invalid("expected a commit"));
+        }
+        Ok(result)
+    }
+
+    /// History and tree consumers want the target, unlike rev-parse and cat-file.
+    pub fn peeled_revision(&self, spec: &str) -> io::Result<(ObjectId, Object)> {
+        let (id, object) = self.revision(spec)?;
+        self.peel(id, object)
+    }
+
+    pub(crate) fn peel(
+        &self,
+        mut id: ObjectId,
+        mut object: Object,
+    ) -> io::Result<(ObjectId, Object)> {
+        let mut depth = 0;
+        while let Object::Tag(tag) = object {
+            depth += 1;
+            if depth > MAX_DEPTH {
+                return Err(invalid("too many nested tags"));
+            }
+            id = tag.target();
+            object = self.objects().read(&id)?;
+            if object.kind() != tag.target_kind() {
+                return Err(invalid("tag target type mismatch"));
+            }
+        }
+        Ok((id, object))
+    }
+
+    pub(crate) fn check_tip(&self, name: &str, id: ObjectId) -> io::Result<()> {
+        let mut object = self.objects().read(&id)?;
+        if name.starts_with("refs/tags/") {
+            object = self.peel(id, object)?.1;
+        }
+        if !matches!(object, Object::Commit(_)) {
+            return Err(invalid("expected a commit"));
+        }
+        Ok(())
     }
 
     /// Compare-and-swap: None requires a new ref, never an unconditional write.
@@ -236,18 +301,39 @@ impl Repository {
     fn publish(&self, before: &ResolvedRef, new: ObjectId) -> io::Result<()> {
         // Lock the symbolic links as well: a concurrent switch must not redirect
         // an update. Acquisition is non-blocking; on failure drop only our locks.
+        Packed::read(self)?.lookup(before.target())?;
+        let head;
         let mut locks = Vec::new();
+        let mut values = before.values();
+        if !values.contains_key("HEAD") {
+            head = self.resolve_ref("HEAD")?;
+            if head.target() == before.target() {
+                for name in &head.chain {
+                    if !values.contains_key(name) {
+                        locks.push(RefLock::acquire(self, name)?);
+                    }
+                }
+                if self.resolve_ref("HEAD")? != head {
+                    return Err(changed());
+                }
+                values.extend(head.values());
+            }
+        }
         for name in &before.chain {
             locks.push(RefLock::acquire(self, name)?);
         }
         if self.resolve_ref(&before.chain[0])? != *before {
             return Err(changed());
         }
-        locks.last_mut().unwrap().publish(new)
+        let mut after = values.clone();
+        after.insert(before.target().into(), Some(new.to_string()));
+        let logs = Logs::prepare(self, &values, &after, "update-ref")?;
+        locks.last_mut().unwrap().publish(new)?;
+        logs.append()
     }
 }
 
-/// Expected loose ref values for a small compare-and-swap transaction. None
+/// Expected effective ref values for a small compare-and-swap transaction. None
 /// means the name must be absent. Unchanged names act as read locks.
 pub(crate) type Values = std::collections::BTreeMap<String, Option<String>>;
 
@@ -262,7 +348,36 @@ impl ResolvedRef {
     }
 }
 
+fn check_unlocked(repo: &Repository, name: &str) -> io::Result<()> {
+    match fs::symlink_metadata(repo.git_dir().join(format!("{name}.lock"))) {
+        Ok(_) => Err(invalid(format!(
+            "{name} locked; retry after the other writer finishes"
+        ))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+// Creation must be reversible, including an unborn branch's first save.
+fn check_counterpart(repo: &Repository, name: &str) -> io::Result<()> {
+    let other = if let Some(short) = name.strip_prefix("refs/tags/") {
+        format!("refs/heads/{short}")
+    } else if let Some(short) = name.strip_prefix("refs/heads/") {
+        format!("refs/tags/{short}")
+    } else {
+        return Err(invalid("cannot create HEAD"));
+    };
+    let opposite = repo.resolve_ref(&other)?;
+    check_unlocked(repo, &other)?;
+    if opposite.id.is_some() || opposite.target() != other {
+        return Err(invalid("name is already in use"));
+    }
+    Ok(())
+}
+
 pub(crate) struct Transaction<'a> {
+    removal: Option<Removal>,
+    logs: Option<Logs>,
     locks: Vec<(&'a str, RefLock<'a>)>,
 }
 
@@ -285,8 +400,12 @@ impl<'a> Transaction<'a> {
         if before.keys().ne(after.keys()) {
             return Err(invalid("inconsistent ref set"));
         }
+        let packed = Packed::read(repo)?;
         let mut locks = Vec::new();
+        let mut deleted = Vec::new();
         for (name, old) in before {
+            validate(name)?;
+            packed.lookup(name)?;
             let new = &after[name];
             if new != old {
                 if name != "HEAD"
@@ -297,6 +416,11 @@ impl<'a> Transaction<'a> {
                 }
                 if name == "HEAD" && new.is_none() {
                     return Err(invalid("cannot remove HEAD"));
+                }
+                // A native ambiguous pair must not yield an irreversible
+                // deletion: undo checks the same cross-namespace condition.
+                if old.is_none() || new.is_none() {
+                    check_counterpart(repo, name)?;
                 }
                 if let Some(value) = new {
                     if let Some(target) = value.strip_prefix("ref: ") {
@@ -309,10 +433,16 @@ impl<'a> Transaction<'a> {
                         }
                     } else {
                         let id = value.parse().map_err(|_| invalid("invalid new ref ID"))?;
-                        if !matches!(repo.objects().read(&id)?, Object::Commit(_)) {
-                            return Err(invalid("expected a commit"));
-                        }
+                        repo.check_tip(name, id)?;
                     }
+                } else {
+                    let id = old
+                        .as_deref()
+                        .unwrap()
+                        .parse()
+                        .map_err(|_| invalid("invalid old ref ID"))?;
+                    repo.check_tip(name, id)?;
+                    deleted.push(name.as_str());
                 }
             }
             if acquire {
@@ -323,23 +453,31 @@ impl<'a> Transaction<'a> {
                 return Err(changed());
             }
             if !acquire {
-                match fs::symlink_metadata(repo.git_dir().join(format!("{name}.lock"))) {
-                    Ok(_) => {
-                        return Err(invalid(format!(
-                            "{name} locked; retry after the other writer finishes"
-                        )))
-                    }
-                    Err(e) if e.kind() == ErrorKind::NotFound => (),
-                    Err(e) => return Err(e),
+                if new != old || name == "HEAD" {
+                    Logs::preflight(repo, name)?;
                 }
+                check_unlocked(repo, name)?;
             }
         }
-        // Never reveal an older packed value when deleting a loose name.
-        match fs::symlink_metadata(repo.git_dir().join("packed-refs")) {
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-            Ok(_) => return Err(invalid("packed-refs unsupported")),
-        }
+        let removal = if deleted.is_empty() {
+            None
+        } else if acquire {
+            Some(Removal::prepare(repo, deleted.into_iter())?)
+        } else {
+            check_unlocked(repo, "packed-refs")?;
+            check_unlocked(repo, "packed-refs.new")?;
+            None
+        };
+        let action = if before.get("HEAD") != after.get("HEAD") {
+            "switch"
+        } else {
+            "ref transaction"
+        };
+        let logs = if acquire {
+            Some(Logs::prepare(repo, before, after, action)?)
+        } else {
+            None
+        };
         locks.sort_by_key(|(name, _)| {
             if after[*name].is_none() {
                 2
@@ -349,7 +487,11 @@ impl<'a> Transaction<'a> {
                 0
             }
         });
-        Ok(Self { locks })
+        Ok(Self {
+            locks,
+            removal,
+            logs,
+        })
     }
 
     /// Create destinations before moving HEAD, and remove sources last. A late
@@ -362,26 +504,66 @@ impl<'a> Transaction<'a> {
             if let Some(value) = &after[*name] {
                 lock.publish(value)?;
             } else {
-                unlinkat(&lock.dir, lock.leaf, AtFlags::empty())?;
+                self.removal.as_mut().unwrap().publish()?;
+                lock.remove()?;
             }
         }
-        Ok(())
+        self.logs.take().unwrap().append()
     }
 }
 
 /// Hold both the current symbolic chain and the branch being read while a
 /// checkout or merge prepares its files. The last operation publishes HEAD.
 pub(crate) struct LockedHead<'a> {
+    repo: &'a Repository,
+    head: &'a ResolvedRef,
+    source: Option<&'a ResolvedRef>,
     locks: Vec<RefLock<'a>>,
+    logs: Option<HeadLogs>,
     leaf: usize,
 }
 
 impl<'a> LockedHead<'a> {
     pub fn acquire(
-        repo: &Repository,
+        repo: &'a Repository,
         head: &'a ResolvedRef,
         source: Option<&'a ResolvedRef>,
     ) -> io::Result<Self> {
+        let mut refs = Self::acquire_recovery(repo, head, source)?;
+        refs.logs = Some(HeadLogs::open(repo, &head.chain)?);
+        Ok(refs)
+    }
+
+    pub fn acquire_for_movement(
+        repo: &'a Repository,
+        head: &'a ResolvedRef,
+        source: Option<&'a ResolvedRef>,
+        movement: &crate::workspace::Movement<'_>,
+    ) -> io::Result<Self> {
+        use crate::workspace::Movement;
+        match movement {
+            Movement::Stay => Self::acquire_recovery(repo, head, source),
+            Movement::Switch(_) => {
+                let mut refs = Self::acquire_recovery(repo, head, source)?;
+                refs.logs = Some(HeadLogs::open(repo, &head.chain[..1])?);
+                Ok(refs)
+            }
+            _ => Self::acquire(repo, head, source),
+        }
+    }
+
+    /// Recovery only inspects effective values. Never require a writable log
+    /// or a valid identity to finish an already-published ref movement.
+    pub fn acquire_recovery(
+        repo: &'a Repository,
+        head: &'a ResolvedRef,
+        source: Option<&'a ResolvedRef>,
+    ) -> io::Result<Self> {
+        let packed = Packed::read(repo)?;
+        packed.lookup(head.target())?;
+        if head.id.is_none() && head.target().starts_with("refs/heads/") {
+            check_counterpart(repo, head.target())?;
+        }
         let mut locks = Vec::new();
         for name in &head.chain {
             locks.push(RefLock::acquire(repo, name)?);
@@ -400,28 +582,50 @@ impl<'a> LockedHead<'a> {
         if repo.resolve_ref("HEAD")? != *head {
             return Err(changed());
         }
-        Ok(Self { locks, leaf })
+        Ok(Self {
+            repo,
+            head,
+            source,
+            locks,
+            logs: None,
+            leaf,
+        })
     }
 
     pub fn switch(&mut self, target: &str) -> io::Result<()> {
         validate(target)?;
-        self.locks[0].publish(format!("ref: {target}"))
+        let source = self
+            .source
+            .filter(|s| s.target() == target)
+            .ok_or_else(changed)?;
+        let logs = self.logs.as_ref().ok_or_else(changed)?;
+        let from = self.head.target().trim_start_matches("refs/heads/");
+        let to = target.trim_start_matches("refs/heads/");
+        let message = format!("checkout: moving from {from} to {to}");
+        self.locks[0].publish(format!("ref: {target}"))?;
+        logs.append(self.head.id, source.id, &message, true)
     }
 
     pub fn advance(&mut self, id: ObjectId) -> io::Result<()> {
-        self.locks[self.leaf].publish(id)
+        let logs = self.logs.as_ref().ok_or_else(changed)?;
+        let message = if self.source.is_some() {
+            "cogit: merge"
+        } else {
+            "cogit: advance"
+        };
+        self.locks[self.leaf].publish(id)?;
+        logs.append(self.head.id, Some(id), message, false)
     }
 
     /// Establish a durable name before changing the index or the branch tip.
     /// Repeating an edit of the same commit can reuse its exact backup only.
     pub fn back_up_tip(&self, repo: &Repository, head: &ResolvedRef) -> io::Result<()> {
         let old = head.local_tip()?;
-        match fs::symlink_metadata(repo.git_dir().join("packed-refs")) {
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-            Ok(_) => return Err(invalid("cannot edit history with packed-refs")),
-        }
+        check_counterpart(repo, head.target())?;
+        check_unlocked(repo, "packed-refs")?;
+        check_unlocked(repo, "packed-refs.new")?;
         let name = format!("refs/cogit/backup/{old}");
+        Packed::read(repo)?.lookup(&name)?;
         let mut lock = RefLock::acquire(repo, &name)?;
         let backup = repo.resolve_ref(&name)?;
         if backup.target() != name || backup.id.is_some_and(|id| id != old) {
@@ -435,12 +639,15 @@ impl<'a> LockedHead<'a> {
         Ok(())
     }
 
-    /// Undo the first save. Keep symbolic HEAD; only its locked loose target
-    /// disappears. The lock file stays in place until the transaction ends.
+    /// Undo the first save. Keep symbolic HEAD, remove both target representations.
     pub fn make_unborn(&self) -> io::Result<()> {
-        let branch = &self.locks[self.leaf];
-        unlinkat(&branch.dir, branch.leaf, AtFlags::empty())?;
-        Ok(())
+        self.head.local_tip()?;
+        let name = self.head.target();
+        let mut removal = Removal::prepare(self.repo, std::iter::once(name))?;
+        let logs = self.logs.as_ref().ok_or_else(changed)?;
+        removal.publish()?;
+        self.locks[self.leaf].remove()?;
+        logs.append(self.head.id, None, "cogit: unsave", false)
     }
 }
 
@@ -461,7 +668,12 @@ struct RefLock<'a> {
 
 impl<'a> RefLock<'a> {
     fn acquire(repo: &Repository, name: &'a str) -> io::Result<Self> {
-        let (dir, leaf) = parent(repo, name, true)?;
+        validate(name)?;
+        Self::acquire_path(repo, name)
+    }
+
+    fn acquire_path(repo: &Repository, name: &'a str) -> io::Result<Self> {
+        let (dir, leaf) = path_parent(repo, name, true)?;
         let lock = format!("{leaf}.lock");
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -486,6 +698,17 @@ impl<'a> RefLock<'a> {
 
     fn publish(&mut self, value: impl std::fmt::Display) -> io::Result<()> {
         writeln!(self.file, "{value}")?;
+        self.commit()
+    }
+
+    fn remove(&self) -> io::Result<()> {
+        match unlinkat(&self.dir, self.leaf, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()), // packed-only tip
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn commit(&mut self) -> io::Result<()> {
         self.file.sync_all()?;
         renameat(&self.dir, self.lock.as_str(), &self.dir, self.leaf)?;
         self.published = true;

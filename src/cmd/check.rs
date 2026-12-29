@@ -3,8 +3,7 @@
 use cogit::object::{Object, ObjectId};
 use cogit::repository::Repository;
 use cogit::{branch, index};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 type Edge = (ObjectId, Option<&'static str>);
@@ -26,6 +25,7 @@ fn walk(
             })?;
             match &obj {
                 Object::Blob(_) => (),
+                Object::Tag(tag) => todo.push((tag.target(), Some(tag.target_kind()))),
                 Object::Commit(commit) => {
                     todo.push((commit.tree(), Some("tree")));
                     todo.extend(commit.parents().iter().map(|&p| (p, Some("commit"))));
@@ -48,43 +48,6 @@ fn walk(
     Ok(())
 }
 
-fn loose_ids(repo: &Repository) -> io::Result<BTreeSet<ObjectId>> {
-    let mut ids = BTreeSet::new();
-    for entry in fs::read_dir(repo.git_dir().join("objects"))? {
-        let dir = entry?;
-        let name = dir.file_name();
-        let Some(prefix) = name.to_str() else {
-            continue;
-        };
-        if prefix.len() != 2 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        if !dir.file_type()?.is_dir() {
-            return Err(io::Error::other(format!(
-                "invalid object directory {prefix}"
-            )));
-        }
-        for file in fs::read_dir(dir.path())? {
-            let file = file?;
-            let name = file.file_name();
-            if name.as_encoded_bytes().len() != 38 {
-                continue;
-            }
-            let hex = format!("{prefix}{}", name.to_string_lossy());
-            let id: ObjectId = hex
-                .parse()
-                .map_err(|_| io::Error::other(format!("invalid loose object path {hex:?}")))?;
-            if hex != id.to_string() || !file.file_type()?.is_file() {
-                return Err(io::Error::other(format!(
-                    "invalid loose object path {hex:?}"
-                )));
-            }
-            ids.insert(id);
-        }
-    }
-    Ok(ids)
-}
-
 pub fn check(full: bool) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let mut todo = Vec::new();
@@ -103,14 +66,16 @@ pub fn check(full: bool) -> io::Result<Vec<u8>> {
             .ok_or_else(|| io::Error::other(format!("missing ref target: {name}")))?;
         todo.push((id, name.starts_with("refs/heads/").then_some("commit")));
     }
-    let entries = index::read(&repo).map_err(|e| io::Error::other(format!("index: {e}")))?;
+    let entries = index::read_stages(&repo).map_err(|e| io::Error::other(format!("index: {e}")))?;
     todo.extend(entries.values().map(|t| (t.id, Some("blob"))));
     let mut seen = BTreeMap::new();
     walk(&repo, todo, &mut seen)?;
     let reachable = seen.len();
     let mut out = Vec::new();
     if full {
-        let extra: Vec<_> = loose_ids(&repo)?
+        let mut ids = cogit::pack::loose_ids(&repo)?;
+        ids.extend(cogit::pack::packed_ids(&repo)?);
+        let extra: Vec<_> = ids
             .into_iter()
             .filter(|id| !seen.contains_key(id))
             .collect();

@@ -5,6 +5,9 @@ use super::*;
 use crate::refs::{loose_value, Transaction, Values};
 use serde::{Deserialize, Serialize};
 
+#[path = "gc_roots.rs"]
+mod gc_roots;
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Cursor {
     undo: Vec<String>,
@@ -20,6 +23,10 @@ pub(super) struct Details {
     transition: Option<(Cursor, Cursor)>,
     // Only unshelve consumes a shelf; undo must restore its original ID.
     consumes: Option<String>,
+    // A reversed or repeated checkout verifies only paths it writes. Old
+    // journals default to the stricter original-checkout rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replaying: bool,
 }
 
 fn read(repo: &Repository, name: &str) -> io::Result<Vec<u8>> {
@@ -91,6 +98,7 @@ impl Details {
             after,
             transition: None,
             consumes: None,
+            replaying: false,
         }
     }
 
@@ -144,7 +152,11 @@ impl Details {
     }
 
     pub(super) fn verify_published(&self, repo: &Repository, plan: &Journal) -> io::Result<()> {
-        if matches!(self.action.as_str(), "switch" | "merge")
+        if !self.replaying
+            && matches!(
+                self.action.as_str(),
+                "switch" | "merge" | "cherry-pick" | "rebase"
+            )
             && (!plan.from.is_empty() || !plan.to.is_empty())
         {
             verify_files(repo, &plan.new)
@@ -363,6 +375,7 @@ impl Workspace<'_> {
                 after,
                 transition: None,
                 consumes: None,
+                replaying: false,
             }),
         };
         plan.record(self.repo)?;
@@ -425,6 +438,23 @@ fn interrupted_switch_checks_files_before_finishing_the_cursor() {
     assert!(Cursor::load(&repo).unwrap().undo.is_empty());
     fs::rename(&a, dir.path().join("aside")).unwrap();
     work::create(&repo, b"a", entry).unwrap();
+    // A replay writes only its recorded patch. Recovery must not turn
+    // unrelated worktree bytes into an additional cleanliness requirement.
+    let mut replayed = Journal::load(&repo).unwrap();
+    replayed.new.insert(b"other".to_vec(), entry);
+    fs::write(dir.path().join("other"), b"unrelated edit").unwrap();
+    assert!(replayed
+        .operation()
+        .unwrap()
+        .verify_published(&repo, &replayed)
+        .is_err());
+    replayed.op.as_mut().unwrap().replaying = true;
+    let decoded = Journal::decode(&replayed.encode().unwrap()).unwrap();
+    decoded
+        .operation()
+        .unwrap()
+        .verify_published(&repo, &decoded)
+        .unwrap();
     recover(&repo).unwrap();
     replay(&repo, false, false).unwrap();
     assert_eq!(repo.resolve_ref("HEAD").unwrap(), head);
@@ -480,7 +510,11 @@ pub fn shelve(repo: &Repository) -> io::Result<()> {
     let head = snapshot::from_tip(repo, ws.head.id)?;
     let mut from = Snapshot::new();
     let mut to = Snapshot::new();
+    let skipped = index::skipped(repo)?;
     for path in ws.index.keys().chain(head.keys()).collect::<BTreeSet<_>>() {
+        if skipped.contains(path) {
+            continue;
+        }
         let original = head.get(path).copied();
         let current = if ws.index.contains_key(path) {
             work::file(repo, path)?
@@ -628,6 +662,20 @@ fn replay_locked(
             ))
         })?;
     }
+    // A deletion may have an empty pre-save index but the old tip still
+    // needs its original tree. Check these separately, even in previews.
+    let mut tips = std::collections::HashSet::new();
+    for value in plan.operation()?.after.values().flatten() {
+        if !value.starts_with("ref: ") {
+            let id: ObjectId = value
+                .parse()
+                .map_err(|_| invalid("invalid replay target"))?;
+            if tips.insert(id) {
+                let (tip, _) = repo.peel(id, repo.objects().read(&id)?)?;
+                snapshot::from_commit(repo, tip)?;
+            }
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     for entry in plan.new.values() {
         if seen.insert(entry.id) {
@@ -637,7 +685,9 @@ fn replay_locked(
     if preview {
         return Ok(summary);
     }
-    plan.op.as_mut().unwrap().transition = Some((before, after));
+    let op = plan.op.as_mut().unwrap();
+    op.transition = Some((before, after));
+    op.replaying = true;
     plan.apply_refs(repo, IndexLock::acquire(repo)?)?;
     Ok(summary)
 }

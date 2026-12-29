@@ -32,6 +32,12 @@ test "$tree" = "$(cogit ls -z "$tree" | cogit mktree -z)"
 
 `mktree` reads `mode type id<TAB>name` records and checks each target's type. `ls-tree` (`ls`) lists the direct children of a tree or commit. The regular file `note` has mode `100644`. An executable uses `100755`; a directory uses `40000` in storage. Changing only the executable bit changes the tree ID, not the blob ID.
 
-A stored entry contains the mode, a space, the name, a NUL, and the raw 20-byte ID. Trees sort as if directory names ended with `/`. Use `-z` on **both** commands for raw names; quoted display names are not input syntax. `cat-file -p` lists a tree but prints a blob or commit verbatim. `-s` always reports the uncompressed body size, not the display length.
+A stored entry contains the mode, a space, the name, a NUL, and the raw 20-byte ID. Trees sort as if directory names ended with `/`. Use `-z` on **both** commands for raw names; quoted display names are not input syntax. `cat-file -p` lists a tree but prints a blob, commit or [annotated tag](branches.md) body. `-s` always reports the uncompressed body size, not the display length.
+
+## Change the storage, not the ID
+
+In a separate idle practice repository, the local `cogit pack` command adds a self-contained v2 `.pack` and `.idx` under `.cogit/objects/pack/`. It includes unreferenced objects and leaves loose files and old packs in place, so it can **increase** disk usage. This is different from [packing refs](history.md#follow-a-name-instead-of-a-parent) or [reclaiming space](check.md).
+
+A read tries the loose file first. Only a missing copy permits pack lookup; corruption is an error. The pack index maps an ID to an offset. A delta names a base by offset or ID within the pack. Reconstruct the body, then hash the same header and bytes as before. `cogit check --full` verifies packed copies even when a loose copy exists. Use the [pack lab](internals-pack.md) to test packed-only reads in isolated fixtures, **not** by deleting your loose files.
 
 [Object store](../src/object/store.rs) · [Tree format](../src/object/tree.rs) · [Blob tests](../tests/object_store.rs) · [Tree tests](../tests/tree.rs)

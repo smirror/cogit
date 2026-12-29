@@ -46,7 +46,9 @@ The new commit has two `parent` lines: the old `main` tip first, then the `topic
 
 ## When cogit refuses a merge
 
-A same-path edit, add/add, delete/modify, or file/directory conflict stops the merge before it changes HEAD, the index, or tracked files. Unrelated histories and multiple best common ancestors are also rejected. There is no line merging, rename detection, conflict-marker output, unmerged index stage, or `merge --continue`.
+In the default mode a same-path edit, add/add, delete/modify, or file/directory conflict stops the merge before it changes HEAD, the index, or tracked files. Unrelated histories and multiple best common ancestors are also rejected.
+
+In this checkout, [the line-merge lab](internals-merge.md) adds `merge-base --all` and an opt-in `merge --lines topic`. A conflict in that mode **does** write unmerged index stages. Inspect `ls-files --stage`, then `resolve` each path and `merge --continue`, or `merge --abort`. There is no automatic rename handling or conflict-marker output.
 
 Inspect `cogit log --oneline main`, `cogit log --oneline topic`, and `cogit ls-tree` for each tip. Read the relevant blob IDs with `cogit cat-file -p <id>` and reconcile changes in a separate working copy. Do not run `recover` for an ordinary conflict; it is for an [interrupted worktree update](recovery.md).
 

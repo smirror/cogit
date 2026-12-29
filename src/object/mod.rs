@@ -2,6 +2,7 @@ pub mod blob;
 pub mod commit;
 pub mod id;
 pub mod store;
+pub mod tag;
 pub mod tree;
 
 use blob::Blob;
@@ -9,6 +10,7 @@ use commit::Commit;
 pub use id::ObjectId;
 use sha1::{Digest, Sha1};
 use std::io;
+use tag::Tag;
 use tree::Tree;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -16,6 +18,7 @@ pub enum Object {
     Blob(Blob),
     Tree(Tree),
     Commit(Commit),
+    Tag(Tag),
 }
 
 impl Object {
@@ -24,6 +27,7 @@ impl Object {
             Self::Blob(_) => "blob",
             Self::Tree(_) => "tree",
             Self::Commit(_) => "commit",
+            Self::Tag(_) => "tag",
         }
     }
 
@@ -32,6 +36,7 @@ impl Object {
             Self::Blob(blob) => blob.size(),
             Self::Tree(tree) => tree.encode().len(),
             Self::Commit(commit) => commit.encode().len(),
+            Self::Tag(tag) => tag.encode().len(),
         }
     }
 
@@ -40,6 +45,7 @@ impl Object {
             Self::Blob(blob) => blob.as_bytes(),
             Self::Tree(tree) => frame(self.kind(), &tree.encode()),
             Self::Commit(commit) => frame(self.kind(), &commit.encode()),
+            Self::Tag(tag) => frame(self.kind(), &tag.encode()),
         }
     }
 
@@ -63,6 +69,7 @@ impl Object {
             b"blob" => Ok(Self::Blob(Blob::new(raw.split_off(end + 1)))),
             b"tree" => Tree::decode(&raw[end + 1..]).map(Self::Tree),
             b"commit" => Commit::decode(&raw[end + 1..]).map(Self::Commit),
+            b"tag" => Tag::decode(&raw[end + 1..]).map(Self::Tag),
             _ => Err(invalid("unsupported Git object type")),
         }
     }

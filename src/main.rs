@@ -98,6 +98,10 @@ enum Command {
         after_help = "Use only on unpublished, non-merge saves. The first save can also be undone. Run 'cogit diff' to review changes before saving again."
     )]
     Unsave,
+    /// Apply one commit's change to this branch, preserving the author.
+    CherryPick(cmd::replay::Replay),
+    /// Replay a linear, unpublished series onto another commit.
+    Rebase(cmd::replay::Replay),
     /// Compatibility: pick the current version for the next commit.
     #[command(hide = true, alias = "add")]
     Pick(Paths),
@@ -118,18 +122,45 @@ enum Command {
         #[arg(short='m',long,num_args=2,value_names=["OLD","NEW"], conflicts_with="delete")]
         rename: Vec<String>,
     },
-    /// List lightweight tags or name a commit (default: HEAD).
+    /// List tags, name a commit or annotate it with -a -m MESSAGE.
     Tag {
         #[arg(required_if_eq("delete", "true"))]
         name: Option<String>,
         #[arg(conflicts_with = "delete")]
         revision: Option<String>,
+        /// Write a tag object with your committer identity (requires -m).
+        #[arg(short = 'a', long, requires = "message", conflicts_with = "delete")]
+        annotate: bool,
+        /// Tag message; implies -a. Without a message the tag is lightweight.
+        #[arg(short = 'm', long, requires = "name", conflicts_with = "delete")]
+        message: Option<String>,
         /// Delete a tag without deleting its commit.
         #[arg(short = 'd', long)]
         delete: bool,
     },
-    /// Fast-forward or merge independent path changes from a local branch.
-    Merge { name: String },
+    /// Show ref movements, newest first, separately from undo history.
+    Reflog {
+        /// HEAD, a local branch or a full ref name.
+        #[arg(default_value = "HEAD")]
+        reference: String,
+    },
+    /// Compact direct refs into packed-refs and prune matching loose copies.
+    PackRefs {
+        /// Include all namespaces (the default).
+        #[arg(long)]
+        all: bool,
+    },
+    /// Fast-forward, merge independent paths, or opt into line merging.
+    Merge(cmd::merge::Merge),
+    /// Find best common ancestors in the commit DAG.
+    MergeBase {
+        #[arg(long)]
+        all: bool,
+        left: String,
+        right: String,
+    },
+    /// Replace unmerged stages at one path with a selected resolution.
+    Resolve(cmd::merge::Resolve),
     /// Switch to a branch, creating it at the current commit if missing.
     #[command(
         after_help = "Make a first save before creating a branch. Save edits to tracked files before changing branches."
@@ -167,6 +198,8 @@ enum Command {
         #[arg(long)]
         preview: bool,
     },
+    /// Pack local objects without deleting loose objects or older packs.
+    Pack,
     /// Validate HEAD, refs, the index and reachable loose objects without writing.
     Check {
         /// Also validate all loose objects and report unreferenced ones.
@@ -175,6 +208,12 @@ enum Command {
     },
     /// Recover files and index after an interrupted worktree operation.
     Recover,
+    /// Preview object reclamation. Use only in a quiescent, disposable lab repository.
+    Gc {
+        /// Repack protected objects and permanently remove unreferenced blobs and trees.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Remove unchanged tracked files from disk and the next save.
     Rm {
         #[arg(required = true)]
@@ -190,8 +229,20 @@ enum Command {
         revision: Option<String>,
         #[arg(long, alias = "staged", hide = true)]
         cached: bool,
+        /// Show change codes and paths instead of hunks.
         #[arg(long)]
         name_status: bool,
+        /// Choose the line comparison algorithm.
+        #[arg(
+            long,
+            visible_alias = "diff-algorithm",
+            value_enum,
+            default_value = "myers"
+        )]
+        algorithm: cogit::delta_diff::Algorithm,
+        /// Infer unambiguous moves (identical blobs or at least 50% shared text).
+        #[arg(short = 'M', long, visible_alias = "renames")]
+        find_renames: bool,
     },
     /// Show one save and its changes relative to its first parent.
     Show {
@@ -211,9 +262,43 @@ enum Command {
         /// Draw parent edges and mark shared history.
         #[arg(long)]
         graph: bool,
+        /// Show each child before all its parents.
+        #[arg(long)]
+        topo_order: bool,
+        /// Show first-parent changes to one repository-relative file or directory.
+        #[arg(long, conflicts_with = "graph")]
+        path: Option<PathBuf>,
+        /// Alternative spelling: log [revision] -- <path>.
+        #[arg(last = true, conflicts_with_all = ["path", "graph"], value_name = "PATH")]
+        trailing_path: Option<PathBuf>,
+    },
+    /// Build or verify the optional history index.
+    #[command(subcommand)]
+    CommitGraph(cmd::log::GraphCommand),
+    /// Materialize selected directories or restore all skipped files.
+    SparseCheckout {
+        #[command(subcommand)]
+        action: SparseAction,
     },
     /// Store a tree made only from the index and print its ID.
-    WriteTree,
+    WriteTree {
+        /// Report verified blobs and reused/rebuilt cache-tree nodes on stderr.
+        #[arg(long)]
+        stats: bool,
+    },
+    /// Refresh verified stat data or change the physical index layout.
+    #[command(group(clap::ArgGroup::new("action").required(true).args(["refresh", "split_index", "no_split_index", "stats"])))]
+    UpdateIndex {
+        #[arg(long)]
+        refresh: bool,
+        #[arg(long)]
+        split_index: bool,
+        #[arg(long)]
+        no_split_index: bool,
+        /// Count stat hits and content reads without updating the index.
+        #[arg(long)]
+        stats: bool,
+    },
     /// Inspect paths in the staging area (index).
     LsFiles {
         /// Include mode, object ID and stage.
@@ -272,6 +357,17 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum SparseAction {
+    /// Keep the named tracked directories, hiding other clean files.
+    Set {
+        #[arg(required = true)]
+        directories: Vec<PathBuf>,
+    },
+    /// Materialize all skipped files without overwriting new work.
+    Disable,
+}
+
 #[derive(Args)]
 struct CatFileArgs {
     #[command(flatten)]
@@ -295,6 +391,15 @@ struct CatFileModeArgs {
 }
 
 fn run(command: Command) -> io::Result<Vec<u8>> {
+    // Outlive even the unlocked preparation phase of an explicit-path save.
+    let _objects = match &command {
+        Command::Init
+        | Command::Config(_)
+        | Command::Completions { .. }
+        | Command::HashObject { write: false, .. }
+        | Command::Gc { .. } => None,
+        _ => Some(cogit::gc::shared_guard(&Repository::discover(".")?)?),
+    };
     match command {
         Command::Init => Ok(format!("{}\n", cmd::init::init()?).into_bytes()),
         Command::Config(args) => cmd::config::run(args),
@@ -323,14 +428,33 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::stage::unpick(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
+        Command::Reflog { reference } => {
+            Ok(Repository::discover(".")?.reflog(&reference)?.into_bytes())
+        }
+        Command::PackRefs { .. } => {
+            Repository::discover(".")?.pack_refs()?;
+            Ok(Vec::new())
+        }
         Command::Tag {
             name,
             revision,
             delete,
+            message,
+            ..
         } => {
             let repo = Repository::discover(".")?;
             if let Some(name) = name {
-                cogit::branch::tag(&repo, &name, revision.as_deref(), delete)?;
+                if let Some(text) = message {
+                    cogit::branch::annotate(
+                        &repo,
+                        &name,
+                        revision.as_deref(),
+                        cmd::commit_tree::committer(&repo)?,
+                        text,
+                    )?;
+                } else {
+                    cogit::branch::tag(&repo, &name, revision.as_deref(), delete)?;
+                }
                 Ok(Vec::new())
             } else {
                 Ok(cogit::branch::tags(&repo)?.into_bytes())
@@ -358,7 +482,9 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
                 None => Ok(cogit::branch::list(&repo)?.into_bytes()),
             }
         }
-        Command::Merge { name } => cmd::merge::merge(&name),
+        Command::Merge(args) => cmd::merge::merge(args),
+        Command::MergeBase { all, left, right } => cmd::merge::bases(&left, &right, all),
+        Command::Resolve(args) => cmd::merge::resolve(args),
         Command::Switch { name } => {
             use cogit::branch::SwitchResult;
             let action = match cogit::branch::switch(&Repository::discover(".")?, &name)? {
@@ -401,7 +527,9 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::workspace::unshelve(&Repository::discover(".")?)?;
             Ok(b"Restored tracked changes. Run 'cogit status' to review them.\n".to_vec())
         }
+        Command::Pack => cogit::pack::run(&Repository::discover(".")?),
         Command::Check { full } => cmd::check::check(full),
+        Command::Gc { apply } => cogit::gc::run(&Repository::discover(".")?, apply),
         Command::Recover => {
             let result = cogit::workspace::recover(&Repository::discover(".")?)?;
             Ok(format!("{result}\n").into_bytes())
@@ -417,27 +545,87 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             option_message,
         } => cmd::rewrite::amend(message.or(option_message)),
         Command::Unsave => cmd::rewrite::unsave(),
+        Command::CherryPick(args) => cmd::replay::run("cherry-pick", args),
+        Command::Rebase(args) => cmd::replay::run("rebase", args),
         Command::Show { revision } => cmd::log::show(&revision),
         Command::Status => cmd::daily::status(false),
         Command::Diff {
             cached,
             name_status,
             revision,
-        } => cmd::daily::diff(cached, name_status, revision.as_deref()),
-        Command::WriteTree => {
+            algorithm,
+            find_renames,
+        } => cmd::daily::diff(
+            cached,
+            name_status,
+            revision.as_deref(),
+            algorithm,
+            find_renames,
+        ),
+        Command::SparseCheckout { action } => {
             let repo = Repository::discover(".")?;
-            let id = cogit::snapshot::write_tree(&repo, &cogit::index::read(&repo)?)?;
+            let dirs = match &action {
+                SparseAction::Set { directories } => Some(directories.as_slice()),
+                SparseAction::Disable => None,
+            };
+            cogit::index::sparse::set(&repo, dirs)?;
+            Ok(Vec::new())
+        }
+        Command::WriteTree { stats } => {
+            let (id, counts) = cogit::index::write_tree(&Repository::discover(".")?)?;
+            if stats {
+                eprintln!(
+                    "verified={} reused={} rebuilt={}",
+                    counts.verified, counts.reused, counts.rebuilt
+                );
+            }
             Ok(format!("{id}\n").into_bytes())
         }
+        Command::UpdateIndex {
+            refresh,
+            split_index,
+            stats,
+            ..
+        } => {
+            let repo = Repository::discover(".")?;
+            if stats {
+                let (_, counts) = cogit::index::scan(
+                    &repo,
+                    &cogit::index::read(&repo)?,
+                    &cogit::work::paths(&repo)?,
+                )?;
+                return Ok(format!(
+                    "hits={} reads={} bytes={}\n",
+                    counts.hits, counts.reads, counts.bytes
+                )
+                .into_bytes());
+            }
+            if refresh {
+                cogit::index::refresh(&repo)?;
+            } else {
+                cogit::index::set_split(&repo, split_index)?;
+            }
+            Ok(Vec::new())
+        }
         Command::LsFiles { stage, nul } => {
-            let entries = cogit::index::read(&Repository::discover(".")?)?;
-            cogit::index::listing(&entries, stage, nul)
+            let entries = cogit::index::read_stages(&Repository::discover(".")?)?;
+            cogit::index::list_stages(&entries, stage, nul)
         }
         Command::Log {
             revision,
             oneline,
             graph,
-        } => cmd::log::log(&revision, oneline, graph),
+            topo_order,
+            path,
+            trailing_path,
+        } => cmd::log::log(
+            &revision,
+            oneline,
+            graph,
+            topo_order,
+            path.or(trailing_path).as_deref(),
+        ),
+        Command::CommitGraph(command) => cmd::log::commit_graph(command),
         Command::RevParse { revision } => {
             let (id, _) = Repository::discover(".")?.revision(&revision)?;
             Ok(format!("{id}\n").into_bytes())
@@ -483,7 +671,7 @@ fn grouped_help(cli: &clap::Command) -> String {
         let group = match name {
             "write-tree" | "ls-files" | "hash-object" | "cat-file" | "rev-parse"
             | "commit-tree" | "ls-tree" | "mktree" => 1,
-            "check" | "recover" | "update-ref" | "completions" => 2,
+            "check" | "recover" | "gc" | "update-ref" | "completions" => 2,
             _ => 0,
         };
         let out = &mut groups[group];

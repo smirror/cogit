@@ -1,16 +1,16 @@
 # cogit
 
-cogit is a small version control system written in Rust for learning how Git works. Stage a file, change it again, and see exactly which bytes end up in a commit. Then build the same kinds of objects by hand and compare them with Git.
+cogit is a small version control system for learning how to implement Git in Rust. Stage a file, change it again, and see exactly which bytes end up in a commit. Then build the objects by hand, follow the Rust implementation and compare its output with Git.
 
 cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real files when you switch branches, restore a file, or merge. Use a disposable directory, not a working copy you depend on.
 
-[Feature guides](docs/README.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap and maintenance](docs/roadmap.md) · [Changelog](CHANGELOG.md)
+[Feature guides](docs/README.md) · [Implementation labs](docs/internals.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap and maintenance](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 
 ## Project status
 
 **Upgrading from 0.2.0?** Back up the entire worktree and `.cogit`, then install **0.2.1** before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. See the [safety fixes](CHANGELOG.md#safety-fixes).
 
-cogit includes local undo, a shelf for unfinished work and read-only integrity checks. Commit objects and the index still use Git formats. The [roadmap and maintenance policy](docs/roadmap.md) explains what is supported, how changes are tested and which Git features are deliberately out of scope.
+**Published: v0.2.1.** See the [changelog](CHANGELOG.md) for that release. **This checkout** also contains evolving [implementation labs](docs/internals.md). The guides below describe the local source, not a new release. A local build can still print `0.2.1`; check its `--help` for available commands. Use a fresh practice repository for the labs: the published binary cannot read all the new storage layouts.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
@@ -93,8 +93,8 @@ cogit check --full
 
 `greeting.txt` keeps both lines. `hello.txt` is back with one line and is
 registered for the next save. Undo and redo did not add commits. The shelf and
-operation log are local to `.cogit`; **do not prune loose objects**, even ones
-Git calls dangling. [Learn how undo and shelving work](docs/operations.md).
+operation log are local to `.cogit`; **do not prune objects with Git**, even ones
+it calls dangling. [Learn how undo and shelving work](docs/operations.md).
 
 ## Compare with Git
 
@@ -213,18 +213,35 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 | [Validate storage](docs/check.md) | `check`, `check --full` |
 | [Recover an interrupted update](docs/recovery.md) | `recover` |
 
+## Implementation labs in this checkout
+
+Use a separate disposable repository for each [lab](docs/internals.md). Start with a question, inspect the data before and after the command, then compare the Rust result with Git:
+
+| Question | Experiment |
+| --- | --- |
+| Can a cache save work without hiding an edit? | [Index](docs/staging.md): `update-index --stats`, `write-tree --stats`, split index and sparse checkout |
+| Can two edit scripts describe the same change? | [Diff](docs/status-diff.md): `diff --algorithm patience`, `diff -M` |
+| Which edits can be combined without guessing? | [Conflict stages](docs/staging.md#inspect-a-line-merge): `merge-base --all`, `merge --lines`, `ls-files --stage`, `resolve` |
+| What moves when two branches point to the same commit? | [Refs](docs/history.md): `reflog`, `pack-refs`, [annotated tags](docs/branches.md) |
+| Can the same ID name loose bytes and a delta? | [Objects](docs/objects.md): `pack`, `check --full` |
+| Why might an unreferenced blob still matter? | [Reachability](docs/check.md): compare `check --full` with the read-only `gc` preview |
+| Which tree comparisons can a history walk skip? | [History](docs/history.md): `log --path`, `commit-graph write --changed-paths`, `commit-graph verify` |
+| What changes when a patch gets a new parent? | [Replay](docs/commits.md#replay-a-change-onto-a-different-parent): `cherry-pick` and linear `rebase` on unpublished practice branches only |
+
 ## Compatibility
 
-cogit implements a subset of Git's storage formats and workflows, not a drop-in replacement for Git.
+This checkout implements a subset of Git's storage formats and workflows, not a drop-in replacement for Git.
 
 | Area | Supported | Outside the supported scope |
 | --- | --- | --- |
 | Worktree | macOS and Linux; at most 128 path components of up to 255 bytes each; UTF-8 names on macOS, raw names on Linux | Windows, symlinks, submodules, `.git` and `.cogit` path components |
 | Files | Arbitrary bytes; regular files (`100644`), executables (`100755`), directories (`40000`) | Filters, LFS, tracking empty directories |
-| Objects | SHA-1, loose zlib-compressed blobs, trees, and commits; up to 128 MiB per object body | SHA-256, packs, garbage collection, network protocols |
-| History | Loose refs, lightweight commit tags, symbolic/unborn/detached HEAD, multiple parents, minute offsets, multiline messages | Packed refs, annotated tags, reflogs, extra headers such as signatures, non-UTF-8 headers, NUL in messages |
-| Index | Version 2, plus version 3 for intent-to-add; [limited ignore rules](docs/staging.md#ignore-rules) | Unmerged stages, other special flags, required extensions |
-| Merge | Fast-forward or independent path changes from a single best common ancestor | Line merging, rename detection, multiple merge bases, rebase |
+| Objects | SHA-1 blobs, trees, commits and annotated tags; loose or [self-contained v2 packs](docs/objects.md); up to 128 MiB per body | SHA-256, thin packs, network protocols, automatic maintenance |
+| Names | Loose and packed refs, lightweight and annotated commit tags, reflogs, symbolic/unborn/detached HEAD | Reftable, signing, reflog selectors and expiry |
+| History | Multiple parents, minute offsets, multiline messages, [single-file commit-graph](docs/history.md) | Split commit-graphs, extra commit headers such as signatures, non-UTF-8 headers, NUL in messages |
+| Index | v2/v3, intent-to-add, skip-worktree, conflict stages, cache-tree, split index; [limited ignore rules](docs/staging.md#ignore-rules) | v4, sparse directory entries, assume-unchanged, unknown mandatory extensions |
+| Merge | Fast-forward, independent paths, opt-in text merge from one best common ancestor | Rename-aware merging, combining multiple best bases, unrelated histories |
+| Replay | Single non-merge cherry-pick, linear local rebase | Replaying merges, interactive rebase |
 
 Worktree updates are **not atomic across files**. If an update stops partway through, stop writing and follow the [recovery guide](docs/recovery.md) before retrying.
 

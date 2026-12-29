@@ -1,4 +1,5 @@
 use super::daily::{append_diff, DiffMode};
+use cogit::graph::{self, CommitGraph};
 use cogit::object::commit::Commit;
 use cogit::object::{Object, ObjectId};
 use cogit::repository::Repository;
@@ -30,7 +31,7 @@ fn write_commit(output: &mut Vec<u8>, id: ObjectId, commit: &Commit) -> io::Resu
 
 pub fn show(revision: &str) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
-    let (id, object) = repo.revision(revision)?;
+    let (id, object) = repo.peeled_revision(revision)?;
     let Object::Commit(commit) = object else {
         return Err(io::Error::other(format!("show expected a commit at {id}")));
     };
@@ -98,17 +99,72 @@ fn draw(start: ObjectId, mut nodes: HashMap<ObjectId, Commit>) -> io::Result<Vec
     Ok(out)
 }
 
-/// Breadth first in parent order. Keep output private until every reachable
-/// commit has been verified: a missing parent is not the end of history.
-pub fn log(revision: &str, oneline: bool, graph: bool) -> io::Result<Vec<u8>> {
+#[derive(clap::Subcommand)]
+pub enum GraphCommand {
+    /// Rebuild from HEAD and all refs.
+    Write {
+        /// Include first-parent changed-path Bloom filters.
+        #[arg(long)]
+        changed_paths: bool,
+        /// Walk all reachable commits (the default and only mode).
+        #[arg(long)]
+        reachable: bool,
+    },
+    /// Compare the index with actual commits and changed paths.
+    Verify,
+}
+
+pub fn commit_graph(command: GraphCommand) -> io::Result<Vec<u8>> {
+    let repo = Repository::discover(".")?;
+    let n = match command {
+        GraphCommand::Write { changed_paths, .. } => CommitGraph::write(&repo, changed_paths)?,
+        GraphCommand::Verify => CommitGraph::verify(&repo)?,
+    };
+    Ok(format!("commit-graph: {n} commits\n").into_bytes())
+}
+
+/// Keep output private until every reachable commit has been verified: a
+/// missing parent is not the end of history, even on a Bloom negative.
+pub fn log(
+    revision: &str,
+    oneline: bool,
+    draw_graph: bool,
+    topo_order: bool,
+    path: Option<&std::path::Path>,
+) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let store = repo.objects();
-    let (start, object) = repo.revision(revision)?;
+    let path = path.map(|p| {
+        let bytes = p.as_os_str().as_encoded_bytes();
+        bytes.strip_suffix(b"/").unwrap_or(bytes)
+    });
+    let index = if let Some(key) = path {
+        cogit::index::validate_path(key)?;
+        CommitGraph::read(&repo).unwrap_or_default()
+    } else {
+        CommitGraph::default()
+    };
+    let mut output = Vec::new();
+    let mut emit = |id, commit: &Commit| -> io::Result<()> {
+        if let Some(key) = path {
+            if !index.might_change(id, key) || !graph::path_changed(&repo, commit, key)? {
+                return Ok(());
+            }
+        }
+        if oneline {
+            write!(output, "{id} ")?;
+            output.extend_from_slice(commit.message().split(|&b| b == b'\n').next().unwrap());
+            output.push(b'\n');
+            Ok(())
+        } else {
+            write_commit(&mut output, id, commit)
+        }
+    };
+    let (start, object) = repo.peeled_revision(revision)?;
     let mut current = (start, object);
     let mut seen = HashSet::from([start]);
     let mut pending = VecDeque::<ObjectId>::new();
     let mut nodes = HashMap::new();
-    let mut output = Vec::new();
     loop {
         let (id, object) = current;
         let Object::Commit(commit) = object else {
@@ -122,22 +178,23 @@ pub fn log(revision: &str, oneline: bool, graph: bool) -> io::Result<Vec<u8>> {
                 pending.push_back(parent);
             }
         }
-        if graph {
+        if draw_graph || topo_order {
             nodes.insert(id, commit);
-        } else if oneline {
-            write!(output, "{id} ")?;
-            output.extend_from_slice(commit.message().split(|&b| b == b'\n').next().unwrap());
-            output.push(b'\n');
         } else {
-            write_commit(&mut output, id, &commit)?;
+            emit(id, &commit)?;
         }
         let Some(next) = pending.pop_front() else {
-            return if graph {
-                draw(start, nodes)
-            } else {
-                Ok(output)
-            };
+            break;
         };
         current = (next, store.read(&next)?);
     }
+    if draw_graph {
+        return draw(start, nodes);
+    }
+    if topo_order {
+        for id in graph::topological_order(nodes.iter().map(|(&id, c)| (id, c.parents())))? {
+            emit(id, &nodes[&id])?;
+        }
+    }
+    Ok(output)
 }

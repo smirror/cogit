@@ -2,10 +2,11 @@
 
 [Project overview](../README.md) · [Interrupted an update? Start here](recovery.md)
 
-- **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md) and [editing the last local save](editing-saves.md).
-- **Learn Git internals:** [Follow one file](#follow-the-file) from the working directory into a commit, then inspect a two-branch merge. Use a fresh practice directory for this sequence, separate from the tracking examples.
-- **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
+These guides follow the local Rust checkout. The [published v0.2.1 release](../CHANGELOG.md) predates the implementation labs. Use a separate disposable repository for each experiment, not the checkout itself.
 
+- **Implement Git in Rust:** [Follow one file](#follow-the-file) into a commit and a two-branch merge. Then try the [implementation labs](internals.md): inspect the bytes, trace the algorithm and test where a shortcut would give a wrong answer.
+- **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
+- **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md) and [editing the last local save](editing-saves.md).
 - **Keep work safe:** [Move and restore files](restore.md), [undo and shelve](operations.md), or [check repository integrity](check.md).
 - **Set up the CLI:** [Identity scopes](config.md), [help, compatibility and completions](cli.md).
 - **Follow the project:** [Roadmap and maintenance](roadmap.md) · [Changelog](../CHANGELOG.md).
@@ -34,6 +35,8 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | 8. [Merge](merge.md) | When does a merge need a second parent? | `merge` |
 | 9. [Restore](restore.md) | How do I get a missing file back? | `restore`, `restore --from` |
 
+The merge exercise uses the default whole-path algorithm. In a **different** repository, compare [line merge and conflict stages](staging.md#inspect-a-line-merge) with [replaying a commit](commits.md#replay-a-change-onto-a-different-parent). Which command leaves unresolved entries in the index?
+
 [Recovery](recovery.md) is a separate troubleshooting guide, not a step to run in a healthy repository. After the exercises, leave the practice directory with `cd ..`. Keep the printed directory for inspection or remove just that directory once you no longer need it.
 
 ## Three states to keep apart
@@ -41,8 +44,8 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | State | What it holds | What changes it |
 | --- | --- | --- |
 | HEAD | A reference or a direct commit ID. The commit points to a tree. | `save`, `amend`, `unsave`, `switch`, `merge`, low-level `update-ref` |
-| Index | Tracked names, file modes and blob IDs | `track`, `forget`, `save`, `amend`, `unsave`, `rm`, `switch`, `merge` |
-| Worktree | The actual files you edit | Your editor, `rm`, `switch`, `restore`, `merge` |
+| Index | Tracked names, modes, blob IDs, stages and flags | `track`, `forget`, `save`, `amend`, `unsave`, `rm`, `switch`, `merge`, `sparse-checkout` |
+| Worktree | The actual files you edit | Your editor, `rm`, `switch`, `restore`, `merge`, `sparse-checkout` |
 
 [Local operations](operations.md) record changes to these three states separately from Git commits. `undo` and `redo` can move refs, change tracking or write files, depending on the operation.
 

@@ -41,6 +41,24 @@ For another integration suite, use the filename under `tests/` without `.rs` aft
 | Interrupted writes and recovery before or after HEAD moves | [Workspace unit tests](../src/workspace.rs) |
 | Alternating Git and cogit writes, missing objects and `git fsck` | [Interoperability](../tests/interop.rs) |
 
+## Test an implementation lab
+
+These suites exercise the evolving [local labs](internals.md), not the published v0.2.1 binary. Run, for example, `cargo test --locked --test index_cache`. Start by predicting the result without the optimization, then check that the shortcut agrees or refuses unsafe input.
+
+| Question | Focused suites |
+| --- | --- |
+| Can a recent edit or stale subtree ID fool the cache? | [index_cache](../tests/index_cache.rs) |
+| What if the shared base is missing or a skipped path reappears? | [split_index](../tests/split_index.rs), [sparse](../tests/sparse.rs) |
+| Is the edit script shortest? Are move matches unique? | [delta_diff](../tests/delta_diff.rs) |
+| Do merge bases and conflict stages match Git's? | [merge_lab](../tests/merge_lab.rs) |
+| Which ID wins when loose and packed names disagree? | [refs_lab](../tests/refs_lab.rs) |
+| Can Git reconstruct a delta without loose objects? | [pack](../tests/pack.rs) |
+| Can a shelf and redo survive repacking and reclamation? | [gc](../tests/gc.rs) |
+| Can a stale graph or Bloom false positive change path history? | [graph](../tests/graph.rs) |
+| Which checkout survives a stopped cherry-pick or rebase? | [replay](../tests/replay.rs) |
+
+`python3 scripts/check_readme.py` checks local Markdown links and anchors, builds the debug CLI, and runs the README walkthroughs and the feature sequence through `check` in temporary repositories. It does **not** run the separate lab recipes. In a trusted checkout, review the shell examples, then run `python3 -B scripts/check_internals.py` for all ten chapters, or add `--only merge` for one. Use `--baseline target/internals/baseline` to include an upgrade of an automatically generated old repository (see [reference run](internals.md#reference-run)). [Cross-format tests](../tests/internals.rs) and [preservation regressions](../tests/preservation.rs) exercise combined failures. Always use disposable data for destructive cases.
+
 ## How the Git comparisons work
 
 The [test harness](../tests/common/mod.rs) isolates the home directory and Git configuration and fixes author, committer and timestamps. Those fields affect commit IDs, so both tools must use the same values for a byte-for-byte comparison.

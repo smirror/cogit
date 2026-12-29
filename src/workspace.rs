@@ -21,14 +21,48 @@ const RECOVER: &str = "unfinished worktree update; inspect your files and run co
 
 /// A kernel lock is released on process exit, including an interrupted checkout.
 pub fn guard(repo: &Repository, recovering: bool) -> io::Result<File> {
+    guard_inner(repo, recovering, None)
+}
+
+/// Allows the conflict handler to inspect physical stages before opening a workspace.
+pub fn merge_guard(repo: &Repository) -> io::Result<File> {
+    guard_inner(repo, false, Some("merge-state"))
+}
+
+fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> io::Result<File> {
     let dir = File::open(repo.git_dir())?;
     flock(&dir, FlockOperation::NonBlockingLockExclusive)
         .map_err(|e| io::Error::other(format!("workspace busy; retry later: {e}")))?;
+    match fs::symlink_metadata(repo.git_dir().join(work::CAPTURE)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+        Ok(_) => {
+            return Err(invalid(
+                "move .cogit/worktree-capture aside and inspect it before recovery",
+            ))
+        }
+    }
     if !recovering {
-        match fs::symlink_metadata(repo.git_dir().join(JOURNAL)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-            Ok(_) => return Err(invalid(RECOVER)),
+        for state in ["merge-state", "replay-state"] {
+            if resuming == Some(state) {
+                continue;
+            }
+            match fs::symlink_metadata(repo.git_dir().join(state)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    return Err(invalid(
+                        "unfinished merge, cherry-pick or rebase; use --continue or --abort",
+                    ))
+                }
+            }
+        }
+        for journal in [JOURNAL, index::sparse::JOURNAL] {
+            match fs::symlink_metadata(repo.git_dir().join(journal)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => return Err(invalid(RECOVER)),
+            }
         }
     }
     Ok(dir)
@@ -52,7 +86,32 @@ pub enum Movement<'a> {
 
 impl<'a> Workspace<'a> {
     pub fn begin(repo: &'a Repository) -> io::Result<Self> {
-        let guard = guard(repo, false)?;
+        Self::open(repo, false)
+    }
+
+    /// Only the sequencer can resume while its conflict record exists.
+    pub fn resume_replay(repo: &'a Repository) -> io::Result<Self> {
+        Self::open(repo, true)
+    }
+
+    fn open(repo: &'a Repository, resuming: bool) -> io::Result<Self> {
+        let guard = guard_inner(repo, false, resuming.then_some("replay-state"))?;
+        Self::guarded(repo, guard)
+    }
+
+    /// Release the stage-zero index lock, but keep writers excluded while
+    /// the conflict handler replaces physical index stages.
+    pub fn into_merge_guard(self) -> File {
+        self._guard
+    }
+
+    /// With the merge record still blocking writers, the caller has just
+    /// restored stage zero. Acquire the index lock for final publication.
+    pub fn resume_merge(repo: &'a Repository) -> io::Result<Self> {
+        Self::guarded(repo, merge_guard(repo)?)
+    }
+
+    fn guarded(repo: &'a Repository, guard: File) -> io::Result<Self> {
         let lock = IndexLock::acquire(repo)?;
         Ok(Self {
             repo,
@@ -91,6 +150,22 @@ impl<'a> Workspace<'a> {
                 return Err(invalid("checkout needs a destination"))
             }
         };
+        let action = if matches!(movement, Movement::Switch(_)) {
+            "switch"
+        } else {
+            "merge"
+        };
+        self.materialize(id, movement, action)
+    }
+
+    /// Replay publishes the complete series once, using the same journal as
+    /// checkout and the same backup rule as a local history edit.
+    pub fn replay_checkout(self, id: ObjectId, action: &str) -> io::Result<()> {
+        self.ensure_clean()?;
+        self.materialize(id, Movement::Rewrite(Some(id)), action)
+    }
+
+    fn materialize(self, id: ObjectId, movement: Movement<'_>, action: &str) -> io::Result<()> {
         let next = snapshot::from_commit(self.repo, id)?;
         let from = self
             .index
@@ -103,11 +178,6 @@ impl<'a> Workspace<'a> {
             .filter(|(p, v)| self.index.get(*p) != Some(v))
             .map(|(p, v)| (p.clone(), *v))
             .collect();
-        let action = if matches!(movement, Movement::Switch(_)) {
-            "switch"
-        } else {
-            "merge"
-        };
         self.apply(next, from, to, movement, action)
     }
 
@@ -212,7 +282,7 @@ impl<'a> Workspace<'a> {
             Movement::Switch(other) => (tip(other), Some(other)),
             Movement::Advance(id, other) => (format!("{} {id}", self.head.target()), Some(other)),
         };
-        let mut refs = LockedHead::acquire(repo, &self.head, source)?;
+        let mut refs = LockedHead::acquire_for_movement(repo, &self.head, source, &movement)?;
         let mut plan = Journal {
             op: Some(Details::movement(action, &self.head, &movement)),
             before,
@@ -230,7 +300,8 @@ impl<'a> Workspace<'a> {
             refs.back_up_tip(repo, &self.head)?;
         }
         plan.record(repo)?;
-        let verify = matches!(movement, Movement::Switch(_) | Movement::Advance(_, _));
+        let verify = matches!(movement, Movement::Switch(_) | Movement::Advance(_, _))
+            || matches!(action, "cherry-pick" | "rebase");
         plan.execute(repo, self.lock, verify, || {
             match movement {
                 Movement::Stay => (),
@@ -312,7 +383,7 @@ pub fn restore_from(
     let path = work::relative(repo, input)?;
     let indexed = ws.index.get(&path).copied();
     let target = if let Some(rev) = revision {
-        let (id, _) = repo.revision(rev)?;
+        let (id, _) = repo.peeled_revision(rev)?;
         *snapshot::from_commit(repo, id)?
             .get(&path)
             .ok_or_else(|| invalid("file not found in that save"))?
@@ -401,6 +472,22 @@ impl Journal {
 
     fn preflight(&self, repo: &Repository) -> io::Result<()> {
         self.check_shelf_paths(repo)?;
+        if !self.from.is_empty() {
+            work::check_names(repo, &self.old)?;
+            if self.from.keys().any(|p| !self.old.contains_key(p)) {
+                work::check_names(repo, &self.from)?;
+            }
+        }
+        for path in index::skipped(repo)? {
+            if self.old.get(&path) != self.new.get(&path)
+                || self.from.contains_key(&path)
+                || self.to.contains_key(&path)
+            {
+                return Err(invalid(
+                    "operation touches a skipped path; run cogit sparse-checkout disable first",
+                ));
+            }
+        }
         for snapshot in [&self.from, &self.to, &self.new] {
             index::validate(snapshot)?;
             for path in snapshot.keys() {
@@ -508,10 +595,13 @@ impl Journal {
 /// committed. Never overwrite edits made after the interruption.
 pub fn recover(repo: &Repository) -> io::Result<&'static str> {
     let _guard = guard(repo, true)?;
+    if let Some(result) = index::sparse::recover(repo)? {
+        return Ok(result);
+    }
     let plan = Journal::load(repo)?;
     let lock = IndexLock::acquire(repo)?;
     let head = repo.resolve_ref("HEAD")?;
-    let _refs = LockedHead::acquire(repo, &head, None)?;
+    let _refs = LockedHead::acquire_recovery(repo, &head, None)?;
     let actual = index::read(repo)?;
     let done = if let Some(op) = &plan.op {
         op.published(repo)?
