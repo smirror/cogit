@@ -10,7 +10,7 @@ cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real file
 
 **Upgrading from 0.2.0?** Back up the entire worktree and `.cogit`, then install **0.2.1 or later** before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. See the [safety fixes](CHANGELOG.md#safety-fixes).
 
-**Source version: 0.13.0.** Compare the [changelog](CHANGELOG.md) with the [published releases](https://github.com/smirror/cogit/releases) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
+**Source version: 0.14.0.** Compare the [changelog](CHANGELOG.md) with the [published releases](https://github.com/smirror/cogit/releases) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
@@ -238,7 +238,7 @@ This checkout implements a subset of Git's storage formats and workflows, not a 
 | Worktree | macOS and Linux; at most 128 path components of up to 255 bytes each; UTF-8 names on macOS, raw names on Linux | Windows, symlinks, submodules, `.git` and `.cogit` path components |
 | Files | Arbitrary bytes; regular files (`100644`), executables (`100755`), directories (`40000`) | Filters, LFS, tracking empty directories |
 | Objects | [SHA-1 or SHA-256](docs/internals-hash.md) blobs, trees, commits and annotated tags; loose or [self-contained v2 packs](docs/objects.md) with optional [MIDX v1](docs/internals-midx.md); up to 128 MiB per body | In-place hash conversion, thin packs, network protocols, automatic maintenance |
-| Names | Loose and packed refs or [reftable](docs/internals-reftable.md), lightweight and annotated commit tags, [numeric reflog selectors](docs/internals-expiry.md), symbolic/unborn/detached HEAD | Time-based expiry requires files; no migration, signing, date selectors or automatic expiry |
+| Names | Loose and packed refs or [reftable](docs/internals-reftable.md), lightweight and annotated commit tags, [numeric reflog selectors and expiry](docs/internals-expiry.md), symbolic/unborn/detached HEAD | No backend migration, signing, date selectors or automatic expiry |
 | History | Multiple parents, minute offsets, multiline messages, [text blame](docs/internals-blame.md), [single-file and split commit graphs](docs/internals-graph.md#append-a-layer) | Automatic graph maintenance, extra commit headers such as signatures, non-UTF-8 headers, NUL in messages |
 | Index | v2/v3, [v4 path compression](docs/internals-index.md#how-does-index-v4-compress-paths), intent-to-add, skip-worktree, conflict stages, cache-tree, split index or [sparse directory entries](docs/internals-sparse.md#sparse-index); [limited ignore rules](docs/staging.md#ignore-rules) | combined split and sparse indexes, assume-unchanged, unknown mandatory extensions |
 | Merge | Fast-forward, independent paths, opt-in [rename-aware text merge](docs/internals-merge.md#when-an-edit-follows-a-move) with [recursive bases](docs/internals-merge.md#two-best-bases) | Directory rename inference, conflicted virtual bases, unrelated histories |

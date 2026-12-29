@@ -89,17 +89,23 @@ impl Records {
         resolve_with(self.hash, name, |name| Ok(self.value(name)))
     }
 
+    fn movements<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl DoubleEndedIterator<Item = (Reverse<u64>, &'a Log)> + 'a {
+        self.logs
+            .iter()
+            .filter_map(move |((key, sequence), value)| {
+                let log = value.as_ref()?;
+                // All-zero pairs are Git's empty-log markers, not movements.
+                (key == name && (!log.old.is_zero() || !log.new.is_zero()))
+                    .then_some((*sequence, log))
+            })
+    }
+
     fn log(&self, name: &str) -> io::Result<String> {
         let mut out = String::new();
-        for ((key, _), log) in self.logs.iter().rev() {
-            if key != name {
-                continue;
-            }
-            let Some(log) = log else { continue };
-            // Git uses an all-zero entry to mark an empty reflog after expiry.
-            if log.old.is_zero() && log.new.is_zero() {
-                continue;
-            }
+        for (_, log) in self.movements(name).rev() {
             let zone = log.zone.unsigned_abs();
             let sign = if log.zone < 0 { '-' } else { '+' };
             let message = log.message.strip_suffix('\n').unwrap_or(&log.message);
@@ -199,6 +205,57 @@ pub(super) fn names(repo: &Repository, prefix: &str) -> io::Result<Vec<String>> 
 
 pub(super) fn log(repo: &Repository, name: &str) -> io::Result<String> {
     Stack::read(repo)?.records.log(name)
+}
+
+// Expiry selects positions in the same oldest-first view used by the files
+// policy. Map them back to immutable keys while holding the manifest lock.
+pub(super) fn expire(
+    repo: &Repository,
+    inspection: &crate::gc::Maintenance,
+    name: &str,
+    expected: &str,
+    expired: &[usize],
+) -> io::Result<()> {
+    let writer = Writer::acquire(repo)?;
+    let lock = repo.git_dir().join("reftable/tables.list.lock");
+    inspection.recheck(repo, &BTreeSet::from([lock.clone()]))?;
+    if writer.base.records.log(name)? != expected {
+        return Err(changed());
+    }
+    let mut delta = Records::new(repo.hash_kind());
+    let mut selected = expired.iter().copied().peekable();
+    let mut total = 0;
+    for (i, (key, _)) in writer.base.records.movements(name).rev().enumerate() {
+        total += 1;
+        if selected.next_if_eq(&i).is_some() {
+            delta.logs.insert((name.to_owned(), key), None);
+        }
+    }
+    if delta.logs.len() != expired.len() || expired.is_empty() {
+        return Err(changed());
+    }
+    let next = writer.base.max.checked_add(1).ok_or_else(changed)?;
+    if total == expired.len() {
+        // Git distinguishes an empty log from an absent one (reflog exists).
+        let zero = repo.hash_kind().zero();
+        delta.logs.insert(
+            (name.to_owned(), Reverse(next)),
+            Some(Log {
+                old: zero,
+                new: zero,
+                name: String::new(),
+                email: String::new(),
+                seconds: 0,
+                zone: 0,
+                message: String::new(),
+            }),
+        );
+    }
+    let bytes = codec::encode(&delta, next, next)?;
+    writer.publish_checked(bytes, next, next, false, |file| {
+        let staged = repo.git_dir().join("reftable").join(file);
+        inspection.recheck(repo, &BTreeSet::from([lock, staged]))
+    })
 }
 
 pub(super) fn preview(repo: &Repository, before: &Values, after: &Values) -> io::Result<()> {
@@ -413,17 +470,11 @@ impl Repository {
         let (key, _) = writer
             .base
             .records
-            .logs
-            .iter()
-            .filter(|((n, _), v)| {
-                n == &name
-                    && v.as_ref()
-                        .is_some_and(|log| !log.old.is_zero() || !log.new.is_zero())
-            })
+            .movements(&name)
             .nth(index)
             .ok_or_else(bad)?;
         let mut delta = Records::new(self.hash_kind());
-        delta.logs.insert(key.clone(), None);
+        delta.logs.insert((name, key), None);
         let next = writer.base.max.checked_add(1).ok_or_else(bad)?;
         writer.publish(codec::encode(&delta, next, next)?, next, next, false)
     }

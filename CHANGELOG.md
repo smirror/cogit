@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0 — 2026-12-29
+
+### Expire reftable reflog records
+
+- `reflog expire` now uses the same age and reachability policy for both reference backends. Preview is the default. `--apply` masks the selected keys in one locked reftable update, without moving the tip or rewriting survivors.
+- Expiry is permanent and not an undo operation. Back up the complete repository before maintenance.
+
 ## 0.13.0 — 2026-12-29
 
 ### Collect objects in reftable repositories
