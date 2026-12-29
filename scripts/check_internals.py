@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / 'target/release/cogit'
-CHAPTERS = ['index', 'split', 'sparse', 'diff', 'merge', 'refs', 'pack', 'gc', 'graph', 'replay']
+CHAPTERS = ['index', 'split', 'sparse', 'diff', 'blame', 'merge', 'refs', 'pack', 'gc', 'graph', 'replay']
 
 
 def environment(tmp):
@@ -41,7 +41,7 @@ def chapter(name, tmp):
     if name in ('index', 'sparse', 'merge', 'pack'):
         subprocess.run([BIN, 'init'], cwd=work, env=env, check=True)
     for i, script in enumerate(blocks):
-        inside = name in ('index', 'sparse', 'merge') or (name == 'pack' and i == 0)
+        inside = name in ('index', 'sparse', 'blame', 'merge') or (name == 'pack' and i == 0)
         cwd = work if inside else ROOT
         if name == 'merge' and script.startswith('cogit init\n'):
             cwd = tmp / f'merge-{i}'
