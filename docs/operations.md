@@ -53,9 +53,11 @@ while another writer might be active.
   subsequent edits. `save` (`commit`), `amend` and `unsave` restore the previous
   tip and index. Undoing a first save returns to an unborn branch. Redo restores
   the exact original ID, not a newly timestamped save.
-- Branch creation, rename, deletion, lightweight tags, `switch` (including new
+- Branch creation, rename, deletion, [commit tags](branches.md), `switch` (including new
   branches) and `merge` record the relevant refs. A checkout also records the
-  files it replaced. `mv`, `rm` and `restore` record working file changes.
+  files it replaced. A completed [cherry-pick or rebase](commits.md#replay-a-change-onto-a-different-parent)
+  records one operation, not one per patch. `mv`, `rm` and `restore` record
+  working file changes.
 - Read commands, no-ops, failed attempts, `init`, `config`, loose object writes,
   `update-ref`, `recover`, empty directories, backup refs and edits made by other
   programs are not undo steps. A successful new recorded operation after undo
@@ -91,10 +93,17 @@ the work back on the shelf; undoing `shelve` returns it to your worktree.
 The repository-wide stacks survive process exit. `.cogit/operations` is a
 checksummed cursor over immutable `operation-<id>` files. A record stores both
 sets of refs and four Git index snapshots (old/new index and file pre/postimages).
-The content lives in loose blobs. No extra commits are made. These records are
-local, not Git refs or reflogs: **do not prune or pack objects**. A blob reported
-as unreferenced by Git may still be needed here. There is no automatic expiry;
-back up the whole repository, and treat old file contents as sensitive.
+File contents live in blobs, loose or packed. No extra commits are made.
+These records are separate from [reflogs](history.md#follow-a-name-instead-of-a-parent):
+undoing a ref movement can append another movement to a reflog. Replay restores
+logical values, not the previous loose or packed layout. Index refresh, split
+and sparse layout changes, `pack`, `pack-refs` and `gc` are not undo steps.
+
+**Do not run Git pruning on `.cogit`.** Git cannot see these local roots. Even
+`cogit check --full` can report a blob needed here as unreferenced; compare the
+[collector's preview](check.md#unreferenced-is-not-the-same-as-disposable).
+There is no automatic expiry; back up the whole repository and treat old file
+contents as sensitive.
 
 The worktree [recovery journal](recovery.md) contains both cursor states. A crash
 before publication may require moving files aside, even when their contents look

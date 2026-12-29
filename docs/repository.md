@@ -21,17 +21,22 @@ The file reads `ref: refs/heads/main`. Git prints `refs/heads/main`. The name ex
 | --- | --- |
 | `HEAD` | Current branch name or a detached commit ID |
 | `refs/heads/` | Local branch tips, starting with `main` after the first commit |
-| `objects/` | Loose blobs, trees, and commits |
+| `refs/tags/` | Names for objects, including [annotated tags](branches.md) |
+| `objects/` | Loose blobs, trees, commits and tag objects |
+| `objects/pack/` | [Packfiles and their indexes](objects.md) |
+| `objects/info/` | Optional [commit-graph](history.md) |
 | `config` | Repository format and [local commit identity](config.md) |
 | `info/exclude` | Local [ignore patterns](staging.md#ignore-rules) |
 
 The [index](staging.md) is written when you [track a file](tracking.md). Running `init` again fills in missing entries without overwriting existing files. It is not a reset or a way to discard history.
 
+In the [local labs](internals.md), look for files that appear **after** initialization. A ref update can write `logs/HEAD`; `pack-refs` moves direct names into `packed-refs`, not into an object pack. A [split index](staging.md) needs its `sharedindex.<checksum>` base. Back up the entire directory, not just the loose objects and branch files.
+
 ## Discovery and format checks
 
 Most commands search upward from the current directory for the nearest `.cogit`. An incomplete inner repository is an error: cogit will not silently operate on an outer one. Run `cogit init` only where you want a new repository root.
 
-cogit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. SHA-256, extensions, external includes, and continued configuration lines are rejected rather than guessed. Use a single local filesystem that supports hard links and rename.
+cogit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. SHA-256, repository configuration extensions, external includes, and continued configuration lines are rejected rather than guessed. Use a single local filesystem that supports hard links and rename.
 
 To inspect this repository with Git, use `git --git-dir=.cogit --work-tree=. <command>` from the practice root. Plain `git` may find a different `.git` in a parent directory.
 

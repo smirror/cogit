@@ -61,7 +61,7 @@ fn timestamp() -> io::Result<u64> {
         .map_err(|_| input("invalid system time"))
 }
 
-pub(super) fn committer(repo: &Repository) -> io::Result<Signature> {
+pub(crate) fn committer(repo: &Repository) -> io::Result<Signature> {
     identity("COMMITTER", timestamp()?, &UserConfig::read(repo)?)
 }
 

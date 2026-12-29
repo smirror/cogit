@@ -32,4 +32,15 @@ Optional `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` accept RFC 3339 or `@seconds
 
 The first blank line separates headers from the message. For new commits, names, emails, and messages must be UTF-8 without Unicode noncharacters. cogit trims boundary punctuation and whitespace from identities and rejects newlines, angle brackets, or empty results. Reading a stored commit does not normalize it: `cat-file -p` preserves even a non-UTF-8 message. Unsupported headers and NUL bytes in messages are rejected.
 
+## Replay a change onto a different parent
+
+In a separate [local lab](internals.md), start with a clean, fully populated checkout on an **unpublished local branch**. Back up the practice repository first. Unlike `commit-tree`, these commands can replace working files, the index and the branch tip.
+
+- `cogit cherry-pick <revision>` applies one non-merge commit's change to the current tip. This is not `pick`, which stages a file.
+- `cogit rebase <revision>` replays the current branch's linear series, oldest first, onto the named commit. It needs a common ancestor and does not replay merges or offer interactive editing.
+
+Compare the original and replayed objects with `cogit cat -p <id>`. The [replay code](../src/cmd/replay.rs) uses the original parent as the base, the new parent as ours and the original commit as theirs. It preserves the author and message but records the new parent and committer. Changing a parent changes the ID even when the tree is identical.
+
+A conflict leaves the original checkout in place and saves a plan in `.cogit/replay-state`. Use the **same command** with `--abort` to discard the pending plan. To continue after reviewing the conflict, `--continue --file <path>` takes contents and mode from a separate file in the worktree for exactly one conflict. `--continue --take ours`, `theirs` or `delete` chooses for **all conflicts in that patch**; a missing side means deletion. The next patch can stop again. Only the finished series is checked out, with a [backup ref](editing-saves.md#find-the-original-save) and one [undo step](operations.md).
+
 [Commit encoding](../src/object/commit.rs) · [Commit creation](../src/cmd/commit_tree.rs) · [Object ID comparisons](../tests/commit.rs)

@@ -23,16 +23,30 @@ Use `cogit show <revision>` to inspect another commit. A root commit is compared
 
 ## Resolve a name
 
-`rev-parse` (`rev`), `log` (`history`), `show`, `ls-tree`, and `cat-file` accept full 40-digit hexadecimal IDs, `HEAD`, local branch names, [lightweight tags](branches.md), or full names beginning with `refs/`. Abbreviated IDs and revision expressions such as `HEAD~1` are not supported.
+Use a full 40-digit hexadecimal ID, `HEAD`, an unambiguous local branch or [tag](branches.md), or a full name beginning with `refs/`. The object must match the command: for example `show` needs a commit. Abbreviated IDs, `HEAD~1` and `HEAD^` are not supported.
+
+In the local checkout, `rev-parse` (`rev`) and `cat-file` inspect an annotated tag object itself. Compare `cogit rev release` with `cogit rev 'release^{}'` to follow the tag chain to its target. `^{commit}` also requires that target to be a commit. `log` (`history`), `show`, `ls-tree`, `diff` and `restore --from` follow tags automatically.
+
+## Walk the parents
 
 `cogit log --graph [start]` draws one line per commit. `*` marks a save and `|` marks a continuing line of history. A merge opens lanes for its parents. Shared ancestors appear once, after their children. Use `cogit cat -p <id>` to check the exact parent IDs.
 
 `log [start]` defaults to `HEAD`. It walks parents breadth-first in recorded order and prints each shared ancestor once. This is not necessarily date order or Git's default ordering. `--oneline` prints the full ID and the first message line. Missing or corrupt parents are errors, not the end of history.
 
+In the [history lab](internals-graph.md), try `cogit log --topo-order` on branches of unequal length. Unlike breadth-first traversal, it waits for every child before printing a parent. `cogit log --path src` (or `cogit log -- src`) walks all parents but reports changes to one repository-relative file or directory **against each commit's first parent**. It does not follow renames or combine with `--graph`.
+
+`cogit commit-graph write --changed-paths` builds a separate index from HEAD and refs, including generation numbers and optional changed-path Bloom filters. `cogit commit-graph verify` checks it against stored objects. Compare path history before and after building it: a negative filter can skip a tree comparison, but a positive still needs checking. Missing or unusable graph data falls back to ordinary traversal. New commits need not be in the index to appear in the log.
+
+## Follow a name instead of a parent
+
+`cogit reflog` shows HEAD movements newest first. Use `cogit reflog main` for a branch or `cogit reflog refs/tags/release` for a tag. A switch can move HEAD between branches at the **same** ID. The displayed `HEAD@{0}` is a label, not supported revision syntax. The [undo cursor](operations.md) also tracks file and index changes; a reflog does not.
+
+`cogit pack-refs` (also `--all`) writes direct refs into `.cogit/packed-refs` and removes matching loose copies. Symbolic refs stay loose. A later loose value wins; only absence allows fallback. Compare `cogit rev main` before and after packing. This changes how names are stored, not the [objects](objects.md) they name. See the [refs lab](internals-refs.md).
+
 ## Update a ref conditionally
 
 `cogit update-ref <HEAD-or-full-ref> <new-id> <expected-old-id>` moves the ref only if the old value still matches. Use forty zeroes as the expected value **only** to require a new ref. With symbolic HEAD this updates the branch; with detached HEAD it updates HEAD itself. It does not synchronize the index or worktree. For a normal branch change, use [switch](branches.md) instead.
 
-cogit rejects paths outside the ref namespace, cycles, and symlinks. It locks and rechecks the reference chain and its old value before renaming the prepared lock file into place. On a mismatch, inspect `rev-parse` and `log` rather than assuming the earlier value is still safe. Packed refs and objects are not supported.
+cogit rejects paths outside the ref namespace, cycles, and symlinks. It locks and rechecks the reference chain and its old value before renaming the prepared lock file into place. On a mismatch, inspect `rev-parse` and `log` rather than assuming the earlier value is still safe. The comparison uses the effective ID even if the old value is packed. A successful `update-ref` is not an undo step.
 
 [Low-level example](../README.md#build-a-commit-by-hand) · [Ref implementation](../src/refs.rs) · [Concurrency tests](../tests/refs.rs) · [History tests](../tests/history.rs)

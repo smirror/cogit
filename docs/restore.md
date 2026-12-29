@@ -5,8 +5,11 @@
 `cogit restore <path>` copies one file **from the index to the worktree**. It does not move HEAD, unstage a change, or remove untracked files. This is different from [recovering an interrupted operation](recovery.md).
 
 If `.cogit/index` itself is missing and HEAD has saved files, stop. Restore the
-complete index from a verified backup before any working-copy update. A
-single-file restore cannot reconstruct the other registrations or picks.
+complete index from a verified backup before any working-copy update. Include
+the matching `sharedindex.<checksum>` base for a [split index](internals-split.md).
+A single-file restore cannot reconstruct the other registrations or picks.
+If a file is absent because of [sparse checkout](internals-sparse.md), use
+`cogit sparse-checkout disable` to bring skipped files back.
 
 ## Recover a missing file
 
@@ -34,7 +37,8 @@ it, including unsaved edits. Finish existing picks first. A subsequent `save`
 records a deletion and addition, not a special rename object.
 
 `cogit restore --from main note` reads the path and executable bit from a
-commit, not the index. Use a branch, lightweight tag, full ref or full commit ID.
+commit, not the index. Use a branch, tag, full ref or full commit ID.
+Annotated tags are [peeled to the commit](history.md#resolve-a-name).
 An existing tracked path keeps its index entry; an absent, untracked path is
 registered again. An **existing untracked file is never replaced**. A path
 missing from the selected save is an error, not a deletion. Review the result

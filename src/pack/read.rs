@@ -1,0 +1,197 @@
+use super::index::Row;
+use super::{byte, charge, crc, delta, digest, invalid, kind_name, ObjectId};
+use flate2::{Decompress, FlushDecompress, Status};
+use sha1::{Digest, Sha1};
+use std::io;
+
+const MAX_DEPTH: usize = 64;
+
+struct Entry {
+    row: Row,
+    start: usize,
+    end: usize,
+    size: usize,
+    kind: u8,
+    base: Option<usize>,
+}
+
+pub(super) struct Pack {
+    pub(super) data: Vec<u8>,
+    entries: Vec<Entry>,
+}
+
+// The next indexed offset (or trailer) gives an exact compressed length.
+// EOF without StreamEnd is not success, even if all expected bytes appeared.
+fn inflate(input: &[u8], size: usize) -> io::Result<Vec<u8>> {
+    let mut z = Decompress::new(true);
+    let mut out = Vec::new();
+    let mut chunk = [0; 32768];
+    loop {
+        let consumed = z.total_in() as usize;
+        let limit = chunk.len().min(size - out.len() + 1);
+        let status = z.decompress(
+            &input[consumed..],
+            &mut chunk[..limit],
+            FlushDecompress::None,
+        )?;
+        let produced = z.total_out() as usize - out.len();
+        if produced > size - out.len() {
+            return Err(invalid("inflated pack entry exceeds declared size"));
+        }
+        out.extend_from_slice(&chunk[..produced]);
+        if status == Status::StreamEnd {
+            if out.len() != size || z.total_in() as usize != input.len() {
+                return Err(invalid("pack entry length mismatch"));
+            }
+            return Ok(out);
+        }
+        if produced == 0 && consumed == z.total_in() as usize {
+            return Err(invalid("truncated packed zlib stream"));
+        }
+    }
+}
+
+fn distance(input: &mut &[u8], offset: usize) -> io::Result<usize> {
+    let mut b = byte(input)?;
+    let mut n = (b & 127) as usize;
+    while b >= 128 {
+        b = byte(input)?;
+        n = (n + 1)
+            .checked_mul(128)
+            .ok_or_else(|| invalid("pack distance overflow"))?
+            + (b & 127) as usize;
+        if n > offset {
+            return Err(invalid("delta points before pack"));
+        }
+    }
+    if n == 0 || n > offset {
+        return Err(invalid("invalid offset delta distance"));
+    }
+    Ok(offset - n)
+}
+
+impl Pack {
+    pub fn parse(data: Vec<u8>, rows: &[Row], hash: ObjectId) -> io::Result<Self> {
+        if data.len() < 32 || !data.starts_with(b"PACK\0\0\0\x02") {
+            return Err(invalid("expected Git pack v2"));
+        }
+        let trailer = data.len() - 20;
+        if hash.as_bytes() != &data[trailer..] || digest(&data[..trailer]) != hash {
+            return Err(invalid("bad pack checksum or mismatched index"));
+        }
+        if data[8..12] != (rows.len() as u32).to_be_bytes() {
+            return Err(invalid("mismatched pack count"));
+        }
+        // Retain ID order for REF_DELTA; sort a permutation for compressed
+        // boundaries and OFS_DELTA. A base must itself be an indexed entry.
+        let mut order: Vec<_> = (0..rows.len()).collect();
+        order.sort_unstable_by_key(|&i| rows[i].offset);
+        if order.first().map_or(trailer, |&i| rows[i].offset) != 12 {
+            return Err(invalid("gap before first pack entry"));
+        }
+        let mut ends = vec![trailer; rows.len()];
+        for pair in order.windows(2) {
+            ends[pair[0]] = rows[pair[1]].offset;
+        }
+        let mut entries = Vec::with_capacity(rows.len());
+        for (&row, end) in rows.iter().zip(ends) {
+            if row.offset >= end || end > trailer {
+                return Err(invalid("invalid or duplicate pack offset"));
+            }
+            let mut input = &data[row.offset..end];
+            if row.crc != crc(input) {
+                return Err(invalid("bad pack entry CRC"));
+            }
+            let first = byte(&mut input)?;
+            let kind = (first >> 4) & 7;
+            let mut size = (first & 15) as usize;
+            if first >= 128 {
+                size = delta::size(&mut input, size, 4)?;
+            }
+            let base = match kind {
+                1..=4 => None,
+                6 => {
+                    let offset = distance(&mut input, row.offset)?;
+                    let pos = order
+                        .binary_search_by_key(&offset, |&i| rows[i].offset)
+                        .map_err(|_| invalid("offset delta base is not an entry"))?;
+                    Some(order[pos])
+                }
+                7 => {
+                    let id = input
+                        .split_off(..20)
+                        .ok_or_else(|| invalid("short reference delta"))?;
+                    Some(
+                        rows.binary_search_by(|r| r.id.as_ref().cmp(id))
+                            .map_err(|_| invalid("missing reference delta base (thin pack)"))?,
+                    )
+                }
+                _ => return Err(invalid("invalid pack object type")),
+            };
+            entries.push(Entry {
+                row,
+                start: end - input.len(),
+                end,
+                size,
+                kind,
+                base,
+            });
+        }
+        Ok(Self { data, entries })
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.entries.iter().map(|e| e.row.id)
+    }
+
+    pub fn verify(&self, budget: &mut usize) -> io::Result<()> {
+        for id in self.ids() {
+            self.read(&id, budget)?;
+        }
+        Ok(())
+    }
+
+    pub fn read(&self, id: &ObjectId, budget: &mut usize) -> io::Result<Vec<u8>> {
+        let mut i = self
+            .entries
+            .binary_search_by_key(id, |e| e.row.id)
+            .map_err(|_| invalid("ID not present in pack index"))?;
+        // Resolve the chain before inflating. Keep only one materialized base
+        // and one instruction stream, regardless of the depth or base order.
+        let mut chain = Vec::new();
+        while let Some(base) = self.entries[i].base {
+            if chain.len() == MAX_DEPTH || chain.contains(&i) {
+                return Err(invalid("cyclic or excessive pack delta chain"));
+            }
+            chain.push(i);
+            i = base;
+        }
+        let kind = kind_name(self.entries[i].kind);
+        let mut body = Vec::new();
+        loop {
+            let entry = &self.entries[i];
+            charge(budget, entry.size)?;
+            let bytes = inflate(&self.data[entry.start..entry.end], entry.size)?;
+            body = if entry.base.is_some() {
+                delta::apply(&body, &bytes, budget)?
+            } else {
+                bytes
+            };
+            let header = format!("{kind} {}\0", body.len());
+            let hash = Sha1::new()
+                .chain_update(&header)
+                .chain_update(&body)
+                .finalize();
+            if hash[..] != entry.row.id.as_bytes()[..] {
+                return Err(invalid("packed object does not match its indexed ID"));
+            }
+            let Some(next) = chain.pop() else {
+                let mut raw = Vec::with_capacity(header.len() + body.len());
+                raw.extend_from_slice(header.as_bytes());
+                raw.extend_from_slice(&body);
+                return Ok(raw);
+            };
+            i = next;
+        }
+    }
+}

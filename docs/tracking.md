@@ -40,7 +40,9 @@ test -f extra
 
 `forget` removes a path from future saves while keeping the local file. If already saved, its removal is recorded on the next save. `track extra` reverses the decision while the file exists. `forget` is not an ignore rule: `track .` can register that file again. It also does not erase earlier history. Use `rm` instead if you mean to delete an unchanged tracked file from disk too.
 
-If you delete a previously saved file outside cogit, `save` records the deletion. Use [restore](restore.md) before saving to bring it back. If a *newly* tracked file disappears before its first save, recreate it or use `forget` to cancel tracking.
+If you delete a previously saved file outside cogit, `save` normally records the deletion. Use [restore](restore.md) before saving to bring it back. If a *newly* tracked file disappears before its first save, recreate it or use `forget` to cancel tracking.
+
+A file hidden by [sparse checkout](internals-sparse.md) is different: `save` keeps its indexed version even though the file is absent. Use `cogit sparse-checkout disable` to bring skipped files back.
 
 ## Existing picks
 
@@ -50,6 +52,6 @@ Do not mix staged versions with new registrations. If both are present, inspect 
 
 ## What Git sees
 
-New registrations use Git's intent-to-add flag, like `git add -N`, with the empty blob ID. They are not empty files in the commit. cogit writes a v3 index while registrations are pending and returns to v2 once none remain. `save` updates the index and branch under locks with a [recovery journal](recovery.md); it does not rewrite working files.
+New registrations use Git's intent-to-add flag, like `git add -N`, with the empty blob ID. They are not empty files in the commit. In a flat index, cogit uses v3 for intent-to-add or skip-worktree entries and v2 when neither is needed. A [split index](staging.md) can store entries in a separate base; `ls-files --stage` still shows the combined result. `save` updates the index and branch under locks with a [recovery journal](recovery.md); it does not rewrite working files.
 
 [Tracking implementation](../src/stage.rs) · [Git interoperability tests](../tests/tracking.rs)

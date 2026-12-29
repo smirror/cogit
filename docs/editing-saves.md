@@ -55,4 +55,4 @@ The forty zeroes require `rescue` to be absent. See [conditional ref updates](hi
 
 ## When an edit is refused
 
-`amend` and `unsave` require a local branch with a root or single-parent commit. They refuse merge tips, detached HEAD, symbolic branch aliases, packed refs and [existing picks](tracking.md#existing-picks). Other branches pointing at the original commit do not move. If a write is interrupted, follow the [recovery procedure](recovery.md) before trying again.
+`amend` and `unsave` require a local branch with a root or single-parent commit. They refuse merge tips, detached HEAD, symbolic branch aliases and [existing picks](tracking.md#existing-picks). Other branches pointing at the original commit do not move. This checkout also supports [packed refs](internals-refs.md) and a separate [cherry-pick and linear rebase lab](internals-replay.md) for unpublished history. If a write is interrupted, follow the [recovery procedure](recovery.md) before trying again.

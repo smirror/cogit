@@ -1,6 +1,24 @@
-//! Conservative path-level merge: never guess a line merge or choose between
-//! multiple independent merge bases.
+//! Keep the conservative path-level merge as a baseline for the line lab.
+mod lines;
+mod session;
 use super::commit_tree;
+pub(crate) use lines::combine_lines;
+pub use session::{resolve, Resolve};
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("step").required(true).args(["name","resume","abort"])))]
+pub struct Merge {
+    name: Option<String>,
+    /// Combine disjoint text edits and record unresolved paths in the index.
+    #[arg(long, requires = "name")]
+    lines: bool,
+    /// Publish a resolved line merge.
+    #[arg(long = "continue")]
+    resume: bool,
+    /// Restore the original index without touching the working files.
+    #[arg(long)]
+    abort: bool,
+}
 use cogit::branch;
 use cogit::index::{self, Snapshot};
 use cogit::object::{Object, ObjectId};
@@ -38,7 +56,11 @@ fn ancestors(
     Ok(result)
 }
 
-fn merge_base(repo: &Repository, ours: ObjectId, theirs: ObjectId) -> io::Result<ObjectId> {
+fn best_bases(
+    repo: &Repository,
+    ours: ObjectId,
+    theirs: ObjectId,
+) -> io::Result<BTreeSet<ObjectId>> {
     let mut graph = Graph::new();
     let left = ancestors(repo, &mut graph, ours)?;
     let right = ancestors(repo, &mut graph, theirs)?;
@@ -50,6 +72,23 @@ fn merge_base(repo: &Repository, ours: ObjectId, theirs: ObjectId) -> io::Result
             best.remove(parent);
         }
     }
+    Ok(best)
+}
+
+pub fn bases(left: &str, right: &str, all: bool) -> io::Result<Vec<u8>> {
+    let repo = Repository::discover(".")?;
+    let id = |name| repo.peeled_revision(name).map(|pair| pair.0);
+    let best = best_bases(&repo, id(left)?, id(right)?)?;
+    if !all || best.is_empty() {
+        unique(&best)?;
+    }
+    Ok(best
+        .iter()
+        .flat_map(|id| format!("{id}\n").into_bytes())
+        .collect())
+}
+
+fn unique(best: &BTreeSet<ObjectId>) -> io::Result<ObjectId> {
     match best.len() {
         1 => Ok(*best.first().unwrap()),
         0 => Err(io::Error::other("cannot merge unrelated histories")),
@@ -86,8 +125,11 @@ fn combine(base: &Snapshot, ours: &Snapshot, theirs: &Snapshot) -> io::Result<Sn
     Ok(result)
 }
 
-pub fn merge(name: &str) -> io::Result<Vec<u8>> {
+pub fn merge(args: Merge) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
+    let Some(name) = args.name.as_deref() else {
+        return session::finish(&repo, args.abort);
+    };
     let ws = Workspace::begin(&repo)?;
     ws.ensure_clean()?;
     let ours = ws
@@ -98,7 +140,13 @@ pub fn merge(name: &str) -> io::Result<Vec<u8>> {
     let theirs = source
         .id
         .ok_or_else(|| io::Error::other("unknown branch; use branch to list local names"))?;
-    let base = merge_base(&repo, ours, theirs)?;
+    let base = if cogit::graph::is_ancestor(&repo, ours, theirs)? {
+        ours
+    } else if cogit::graph::is_ancestor(&repo, theirs, ours)? {
+        theirs
+    } else {
+        unique(&best_bases(&repo, ours, theirs)?)?
+    };
     if base == theirs {
         return Ok(b"Already up to date\n".to_vec());
     }
@@ -110,7 +158,15 @@ pub fn merge(name: &str) -> io::Result<Vec<u8>> {
         read(theirs)?;
         (theirs, "Fast-forward")
     } else {
-        let merged = combine(&read(base)?, &ws.index, &read(theirs)?)?;
+        let merged = if args.lines {
+            let stages = combine_lines(&repo, &read(base)?, &ws.index, &read(theirs)?)?;
+            if stages.keys().any(|(_, n)| *n != 0) {
+                return session::stop(&repo, ws, name, theirs, stages);
+            }
+            session::resolved(stages)?
+        } else {
+            combine(&read(base)?, &ws.index, &read(theirs)?)?
+        };
         let tree = snapshot::write_tree(&repo, &merged)?;
         let id = commit_tree::create(
             &repo,

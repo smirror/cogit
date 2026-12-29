@@ -158,6 +158,16 @@ pub fn intent(
     })
 }
 
+/// Match read_at's no-follow policy even on the metadata-only fast path.
+pub(crate) fn metadata(repo: &Repository, path: &[u8]) -> io::Result<std::fs::Metadata> {
+    let (dir, name) = parent(repo, path, false)?;
+    let meta = File::from(at::openat(dir, name, READ, at::Mode::empty())?).metadata()?;
+    if !meta.is_file() {
+        return Err(invalid("expected a regular file"));
+    }
+    Ok(meta)
+}
+
 pub fn file(repo: &Repository, path: &[u8]) -> io::Result<Option<(Tracked, Blob)>> {
     let read = || {
         let (dir, name) = parent(repo, path, false)?;
@@ -169,12 +179,54 @@ pub fn file(repo: &Repository, path: &[u8]) -> io::Result<Option<(Tracked, Blob)
     }
 }
 
+/// Lookup can succeed for two index names that alias one directory entry.
+/// Compare the actual directory spellings before removing any tracked name.
+pub(crate) fn check_names(repo: &Repository, files: &Snapshot) -> io::Result<()> {
+    let actual = paths(repo)?;
+    for name in files.keys().filter(|p| !actual.contains(*p)) {
+        match metadata(repo, name) {
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => {
+                return Err(invalid(
+                    "tracked name aliases a different worktree spelling",
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) const CAPTURE: &str = "worktree-capture";
+
+#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+fn move_exclusive(from: &File, src: &[u8], to: &File, dst: &[u8]) -> io::Result<()> {
+    at::renameat_with(from, src, to, dst, at::RenameFlags::NOREPLACE)?;
+    Ok(())
+}
+#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+fn move_exclusive(_: &File, _: &[u8], _: &File, _: &[u8]) -> io::Result<()> {
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "exclusive rename required",
+    ))
+}
+
+/// The caller has persisted the original blob and a recovery journal.
+/// Capture first: hashing an open file and then unlinking its old *name*
+/// could discard a different inode installed by an editor during the read.
 pub fn remove(repo: &Repository, path: &[u8], expected: Tracked) -> io::Result<()> {
     let (dir, name) = parent(repo, path, false)?;
-    if read_at(&dir, name)?.0 != expected {
+    let private = File::open(repo.git_dir())?;
+    let slot = CAPTURE.as_bytes();
+    move_exclusive(&dir, name, &private, slot)?;
+    if !matches!(read_at(&private,slot),Ok((file,_)) if file==expected) {
+        move_exclusive(&private, slot, &dir, name).map_err(|_| {
+            invalid("preserve .cogit/worktree-capture and the new working file before recovery")
+        })?;
         return Err(invalid("file changed during operation; retry"));
     }
-    at::unlinkat(dir, name, AtFlags::empty())?;
+    at::unlinkat(private, slot, AtFlags::empty())?;
     Ok(())
 }
 
@@ -231,12 +283,7 @@ pub fn tracked(
     index: &Snapshot,
     paths: &BTreeSet<Vec<u8>>,
 ) -> io::Result<Snapshot> {
-    let mut result = Snapshot::new();
-    for path in index.keys().filter(|p| paths.contains(*p)) {
-        let (item, _) = file(repo, path)?.ok_or_else(|| invalid("file disappeared during scan"))?;
-        result.insert(path.clone(), item);
-    }
-    Ok(result)
+    crate::index::scan(repo, index, paths).map(|(entries, _)| entries)
 }
 
 /// Small, documented subset: root .gitignore and info/exclude, literals and *.ext.

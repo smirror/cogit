@@ -1,10 +1,9 @@
 use crate::index::invalid;
-use crate::object::{Object, ObjectId};
+use crate::object::{commit::Signature, tag::Tag, Object, ObjectId};
 use crate::refs::ResolvedRef;
 use crate::repository::Repository;
 use crate::workspace::{Movement, Workspace};
 use std::collections::HashSet;
-use std::fs;
 use std::io;
 
 const HEADS: &str = "refs/heads/";
@@ -126,6 +125,26 @@ pub fn edit(repo: &Repository, name: &str, rename: Option<&str>) -> io::Result<(
 }
 
 pub fn tag(repo: &Repository, name: &str, revision: Option<&str>, delete: bool) -> io::Result<()> {
+    change_tag(repo, name, revision, delete, None)
+}
+
+pub fn annotate(
+    repo: &Repository,
+    name: &str,
+    revision: Option<&str>,
+    tagger: Signature,
+    message: String,
+) -> io::Result<()> {
+    change_tag(repo, name, revision, false, Some((tagger, message)))
+}
+
+fn change_tag(
+    repo: &Repository,
+    name: &str,
+    revision: Option<&str>,
+    delete: bool,
+    annotation: Option<(Signature, String)>,
+) -> io::Result<()> {
     let ws = Workspace::begin(repo)?;
     let head = &ws.head;
     let tag = named_ref(repo, TAGS, name)?;
@@ -141,11 +160,9 @@ pub fn tag(repo: &Repository, name: &str, revision: Option<&str>, delete: bool) 
         {
             return Err(invalid("expected an existing tag not used by HEAD"));
         }
-        // Replay publishes commit IDs only. Do not remove a native Git tag
-        // that we could not put back, even when its ref is well formed.
-        if !matches!(repo.objects().read(&id)?, Object::Commit(_)) {
-            return Err(invalid("only lightweight tags pointing to commits can be deleted; inspect this tag with Git"));
-        }
+        // Never create a journal step that replay cannot restore. This also
+        // checks the declared type on every edge of a native nested tag.
+        repo.check_tip(tag.target(), id)?;
         None
     } else {
         let branch = resolve(repo, name)?;
@@ -153,9 +170,20 @@ pub fn tag(repo: &Repository, name: &str, revision: Option<&str>, delete: bool) 
             return Err(invalid("name already exists; choose a new tag name"));
         }
         let (id, obj) = repo.revision(revision.unwrap_or("HEAD"))?;
-        if !matches!(obj, Object::Commit(_)) {
+        let kind = obj.kind();
+        if !matches!(repo.peel(id, obj)?.1, Object::Commit(_)) {
             return Err(invalid("tag requires a commit"));
         }
+        let id = if let Some((tagger, message)) = annotation {
+            let message = message.trim_end_matches('\n');
+            if message.trim().is_empty() {
+                return Err(invalid("supply a non-empty tag message"));
+            }
+            let tag = Tag::new(id, kind, name, tagger, format!("{message}\n").into_bytes())?;
+            repo.objects().write(&Object::Tag(tag))?
+        } else {
+            id
+        };
         Some(id.to_string())
     };
     after.insert(tag.target().into(), value);
@@ -169,42 +197,9 @@ pub fn tags(repo: &Repository) -> io::Result<String> {
         .collect())
 }
 
+/// Compatibility entry point for check and GC. Includes packed-only names.
 pub fn loose_refs(repo: &Repository, namespace: &str) -> io::Result<Vec<String>> {
-    if !matches!(namespace, "refs" | "refs/heads" | "refs/tags") {
-        return Err(invalid("unknown ref namespace"));
-    }
-    match fs::symlink_metadata(repo.git_dir().join("packed-refs")) {
-        Ok(_) => return Err(invalid("cannot list loose refs: packed-refs unsupported")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
-    }
-    let mut pending = vec![String::from(namespace)];
-    let mut names = Vec::new();
-    while let Some(dir) = pending.pop() {
-        let path = repo.git_dir().join(&dir);
-        if !fs::symlink_metadata(&path)?.is_dir() {
-            return Err(invalid("invalid branch directory"));
-        }
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| invalid("non-UTF8 branch name"))?;
-            if name.ends_with(".lock") {
-                continue;
-            }
-            let full = format!("{dir}/{name}");
-            if entry.file_type()?.is_dir() {
-                pending.push(full);
-            } else {
-                repo.resolve_ref(&full)?;
-                names.push(full);
-            }
-        }
-    }
-    names.sort();
-    Ok(names)
+    repo.ref_names(namespace)
 }
 
 pub fn list(repo: &Repository) -> io::Result<String> {

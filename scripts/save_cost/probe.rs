@@ -16,8 +16,14 @@ pub fn mark(key: &'static str) {
 pub fn add(key: &'static str, n: u64) {
     *EVENTS.lock().unwrap().entry(key).or_default() += n;
 }
-pub fn read(raw: &[u8], id: crate::object::ObjectId, bytes: u64) {
-    add("loose_read_bytes", bytes);
+pub fn read(raw: &[u8], id: crate::object::ObjectId, loose_bytes: Option<u64>) {
+    if let Some(bytes) = loose_bytes {
+        add("loose_read_bytes", bytes);
+    } else {
+        // Reconstructed object bytes, not compressed pack or index I/O.
+        add("packed_object_reads", 1);
+        add("packed_raw_bytes", raw.len() as u64);
+    }
     if raw.starts_with(b"blob ") {
         add("blob_reads", 1);
         add("blob_inflated_bytes", raw.len() as u64);
@@ -42,6 +48,12 @@ pub fn written(raw: &[u8], bytes: u64) {
     );
 }
 pub struct Guard(pub std::fs::File, pub u64);
+impl std::ops::Deref for Guard {
+    type Target = std::fs::File;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 pub fn request() -> u64 {
     mark("lock_request");
     add("attempts", 1);

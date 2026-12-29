@@ -1,11 +1,11 @@
 use super::commit_tree;
+use cogit::delta_diff::{self, Algorithm};
 use cogit::index::{self, Snapshot, Tracked};
 use cogit::object::tree::quote_name;
 use cogit::repository::Repository;
 use cogit::workspace::Workspace;
 use cogit::{snapshot, stage, work};
-use similar::TextDiff;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -184,7 +184,13 @@ fn describe(out: &mut Vec<u8>, kind: u8, path: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn diff(cached: bool, name_status: bool, revision: Option<&str>) -> io::Result<Vec<u8>> {
+pub fn diff(
+    cached: bool,
+    name_status: bool,
+    revision: Option<&str>,
+    algorithm: Algorithm,
+    find_renames: bool,
+) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let index = index::read(&repo)?;
     let head = snapshot::head(&repo)?;
@@ -196,7 +202,7 @@ pub fn diff(cached: bool, name_status: bool, revision: Option<&str>) -> io::Resu
     } else {
         let current = work::tracked(&repo, &index, &work::paths(&repo)?)?;
         let old = if let Some(rev) = revision {
-            snapshot::from_commit(&repo, repo.revision(rev)?.0)?
+            snapshot::from_commit(&repo, repo.peeled_revision(rev)?.0)?
         } else if stage::has_picks(&head, &index) {
             index
         } else {
@@ -204,12 +210,11 @@ pub fn diff(cached: bool, name_status: bool, revision: Option<&str>) -> io::Resu
         };
         (old, current)
     };
-    let mode = if name_status {
-        DiffMode::NameStatus
-    } else if cached {
-        DiffMode::Stored
-    } else {
-        DiffMode::Worktree
+    let mode = DiffMode::Review {
+        cached,
+        name_status,
+        algorithm,
+        find_renames,
     };
     let mut out = Vec::new();
     append_diff(&mut out, &repo, &old, &new, mode)?;
@@ -217,9 +222,14 @@ pub fn diff(cached: bool, name_status: bool, revision: Option<&str>) -> io::Resu
 }
 
 pub(super) enum DiffMode {
-    NameStatus,
+    /// `show` always compares two saved trees with default options.
     Stored,
-    Worktree,
+    Review {
+        cached: bool,
+        name_status: bool,
+        algorithm: Algorithm,
+        find_renames: bool,
+    },
 }
 
 pub(super) fn append_diff(
@@ -229,23 +239,61 @@ pub(super) fn append_diff(
     new: &Snapshot,
     mode: DiffMode,
 ) -> io::Result<()> {
-    for path in union(old, new) {
-        let a = old.get(path);
+    let (stored, name_status, algorithm, find_renames) = match mode {
+        DiffMode::Stored => (true, false, Algorithm::Myers, false),
+        DiffMode::Review {
+            cached,
+            name_status,
+            algorithm,
+            find_renames,
+        } => (cached, name_status, algorithm, find_renames),
+    };
+    let read_new = |path: &[u8], entry: &Tracked| {
+        if stored {
+            return repo.objects().read_blob(&entry.id);
+        }
+        match work::file(repo, path)? {
+            Some((actual, blob)) if actual == *entry => Ok(blob),
+            _ => Err(io::Error::other("worktree changed during diff; retry")),
+        }
+    };
+    let mut paths: BTreeSet<_> = old.keys().chain(new.keys()).map(Vec::as_slice).collect();
+    let mut moves = BTreeMap::new();
+    if find_renames {
+        for rename in delta_diff::renames(old, new, |path, entry| {
+            if old.contains_key(path) {
+                repo.objects().read_blob(&entry.id)
+            } else {
+                read_new(path, entry)
+            }
+        })? {
+            paths.remove(rename.from);
+            moves.insert(rename.to, rename);
+        }
+    }
+    for path in paths {
+        let rename = moves.get(path);
+        let source = rename.map_or(path, |r| r.from);
+        let a = old.get(source);
         let b = new.get(path);
-        let kind = change(a, b);
-        if kind == b' ' {
+        if a == b && rename.is_none() {
             continue;
         }
-        if matches!(mode, DiffMode::NameStatus) {
-            out.extend([kind, b'\t']);
+        if name_status {
+            if let Some(r) = rename {
+                write!(out, "R{:03}\t", r.percent)?;
+                quote_name(out, source)?;
+                out.push(b'\t');
+            } else {
+                out.extend([change(a, b), b'\t']);
+            }
             quote_name(out, path)?;
             out.push(b'\n');
             continue;
         }
-        let mut label = Vec::new();
-        quote_name(&mut label, path)?;
-        let label = String::from_utf8(label).unwrap(); // quote_name emits ASCII
-        writeln!(out, "diff --git a/{label} b/{label}")?;
+        let left = quoted(&[b"a/", source].concat())?;
+        let right = quoted(&[b"b/", path].concat())?;
+        writeln!(out, "diff --git {left} {right}")?;
         match (a, b) {
             (Some(f), None) => writeln!(out, "deleted file mode {}", f.mode.raw())?,
             (None, Some(f)) => writeln!(out, "new file mode {}", f.mode.raw())?,
@@ -254,44 +302,81 @@ pub(super) fn append_diff(
             }
             _ => (),
         }
-        let left = a.map(|t| repo.objects().read_blob(&t.id)).transpose()?;
-        let right = match b {
-            None => None,
-            Some(t) if matches!(mode, DiffMode::Stored) => Some(repo.objects().read_blob(&t.id)?),
-            Some(t) => match work::file(repo, path)? {
-                Some((actual, blob)) if actual == *t => Some(blob),
-                _ => return Err(io::Error::other("worktree changed during diff; retry")),
-            },
-        };
-        let from = left.as_ref().map_or(&[][..], |b| b.content());
-        let to = right.as_ref().map_or(&[][..], |b| b.content());
+        if let Some(r) = rename {
+            writeln!(out, "similarity index {}%", r.percent)?;
+            writeln!(out, "rename from {}", quoted(source)?)?;
+            writeln!(out, "rename to {}", quoted(path)?)?;
+        }
+        let before = a.map(|t| repo.objects().read_blob(&t.id)).transpose()?;
+        let after = b.map(|t| read_new(path, t)).transpose()?;
+        let from = before.as_ref().map_or(&[][..], |b| b.content());
+        let to = after.as_ref().map_or(&[][..], |b| b.content());
         if from == to {
             continue;
         }
-        let text = |bytes: &[u8]| !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
-        if !text(from) || !text(to) {
-            writeln!(out, "Binary files differ: {label}")?;
+        if !delta_diff::is_text(from) || !delta_diff::is_text(to) {
+            writeln!(out, "Binary files differ: {}", quoted(path)?)?;
             continue;
         }
-        let old_label = if a.is_none() {
-            "/dev/null".into()
-        } else {
-            format!("a/{label}")
-        };
-        let new_label = if b.is_none() {
-            "/dev/null".into()
-        } else {
-            format!("b/{label}")
-        };
-        let lines = TextDiff::from_lines(
-            std::str::from_utf8(from).unwrap(),
-            std::str::from_utf8(to).unwrap(),
+        for (prefix, label) in [("---", a.map(|_| &left)), ("+++", b.map(|_| &right))] {
+            let name = label.map_or("/dev/null", String::as_str);
+            // A tab separates a filename containing spaces from a timestamp.
+            let tab = if name.contains(' ') { "\t" } else { "" };
+            writeln!(out, "{prefix} {name}{tab}")?;
+        }
+        hunks(out, from, to, algorithm)?;
+    }
+    Ok(())
+}
+
+fn quoted(path: &[u8]) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    quote_name(&mut bytes, path)?;
+    Ok(String::from_utf8(bytes).expect("quote_name emits ASCII"))
+}
+
+fn hunk_range(start: usize, end: usize) -> String {
+    match end - start {
+        0 => format!("{start},0"),
+        1 => (start + 1).to_string(),
+        len => format!("{},{len}", start + 1),
+    }
+}
+
+fn emit(out: &mut Vec<u8>, prefix: u8, lines: &[&[u8]]) {
+    for line in lines {
+        out.push(prefix);
+        out.extend_from_slice(line);
+        if !line.ends_with(b"\n") {
+            out.extend_from_slice(b"\n\\ No newline at end of file\n");
+        }
+    }
+}
+
+fn hunks(out: &mut Vec<u8>, from: &[u8], to: &[u8], algorithm: Algorithm) -> io::Result<()> {
+    const CONTEXT: usize = 3;
+    let old = delta_diff::lines(from);
+    let new = delta_diff::lines(to);
+    let edits = delta_diff::edits(&old, &new, algorithm);
+    // Context touching the next hunk belongs to one continuous range.
+    for group in edits.chunk_by(|a, b| b.old.start - a.old.end <= 2 * CONTEXT) {
+        let first = &group[0];
+        let last = &group[group.len() - 1];
+        let mut pos = first.old.start.saturating_sub(CONTEXT);
+        let end = (last.old.end + CONTEXT).min(old.len());
+        let left = hunk_range(pos, end);
+        let right = hunk_range(
+            first.new.start.saturating_sub(CONTEXT),
+            (last.new.end + CONTEXT).min(new.len()),
         );
-        write!(
-            out,
-            "{}",
-            lines.unified_diff().header(&old_label, &new_label)
-        )?;
+        writeln!(out, "@@ -{left} +{right} @@")?;
+        for edit in group {
+            emit(out, b' ', &old[pos..edit.old.start]);
+            emit(out, b'-', &old[edit.old.clone()]);
+            emit(out, b'+', &new[edit.new.clone()]);
+            pos = edit.old.end;
+        }
+        emit(out, b' ', &old[pos..end]);
     }
     Ok(())
 }

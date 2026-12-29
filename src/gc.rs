@@ -1,0 +1,148 @@
+//! Conservative mark and repack for isolated lab repositories. Never expire a
+//! commit, tag, reflog or operation. No live loose file or pack is unlinked.
+mod inventory;
+mod publish;
+mod roots;
+
+use crate::index::invalid;
+use crate::object::{Object, ObjectId};
+use crate::pack;
+use crate::repository::Repository;
+use inventory::{bytes, changed, inventory, Inventory};
+use publish::Staged;
+use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+
+pub(crate) type Roots = BTreeSet<(ObjectId, Option<&'static str>)>;
+
+fn guard(repo: &Repository, operation: FlockOperation) -> io::Result<File> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let path = repo.git_dir().join("objects");
+    let dir = File::from(open(&path, flags, Mode::empty())?);
+    flock(&dir, operation)
+        .map_err(|e| io::Error::other(format!("object store busy; retry later: {e}")))?;
+    // A process can be suspended between open and flock across an exchange.
+    let current = fs::symlink_metadata(path)?;
+    let locked = dir.metadata()?;
+    if current.dev() != locked.dev() || current.ino() != locked.ino() {
+        return Err(changed());
+    }
+    Ok(dir)
+}
+
+/// Cooperating commands acquire this before taking any workspace locks.
+pub fn shared_guard(repo: &Repository) -> io::Result<File> {
+    guard(repo, FlockOperation::NonBlockingLockShared)
+}
+
+struct Plan {
+    keep: BTreeSet<ObjectId>,
+    garbage: BTreeSet<ObjectId>,
+}
+
+fn mark(repo: &Repository, files: &Inventory) -> io::Result<Plan> {
+    let mut roots = roots::collect(repo, files)?;
+    let mut all = pack::packed_ids(repo)?;
+    all.extend(pack::loose_ids(repo)?);
+    let store = repo.objects();
+    let mut graph = BTreeMap::new();
+    for &id in &all {
+        // A corrupt loose copy must stop collection even when also packed.
+        let object = store.read(&id)?;
+        let mut edges = Vec::new();
+        match &object {
+            Object::Blob(_) => (),
+            Object::Tree(tree) => {
+                edges.extend(tree.entries().iter().map(|e| (e.id, e.mode.kind())))
+            }
+            Object::Commit(commit) => {
+                roots.insert((id, None));
+                edges.push((commit.tree(), "tree"));
+                edges.extend(commit.parents().iter().map(|&p| (p, "commit")));
+            }
+            Object::Tag(tag) => {
+                roots.insert((id, None));
+                edges.push((tag.target(), tag.target_kind()));
+            }
+        }
+        graph.insert(id, (object.kind(), edges));
+    }
+    let check = |id: &ObjectId, want: Option<&str>| {
+        let (kind, _) = graph
+            .get(id)
+            .ok_or_else(|| invalid(format!("missing GC object {id}")))?;
+        if want.is_some_and(|w| w != *kind) {
+            return Err(invalid(format!("invalid GC object type at {id}")));
+        }
+        Ok(())
+    };
+    // Check even edges from unreachable trees; damage isn't proof of garbage.
+    for (_, edges) in graph.values() {
+        for (id, kind) in edges {
+            check(id, Some(kind))?;
+        }
+    }
+    let mut todo = Vec::new();
+    for (id, expected) in roots {
+        check(&id, expected)?;
+        todo.push(id);
+    }
+    let mut keep = BTreeSet::new();
+    while let Some(id) = todo.pop() {
+        if keep.insert(id) {
+            todo.extend(graph[&id].1.iter().map(|(id, _)| *id));
+        }
+    }
+    all.retain(|id| !keep.contains(id));
+    Ok(Plan { keep, garbage: all })
+}
+
+/// Preview never creates lock files or writes a pack. Apply repeats the entire
+/// proof rather than trusting a previous preview or a list of IDs from a user.
+pub fn run(repo: &Repository, apply: bool) -> io::Result<Vec<u8>> {
+    let objects = guard(repo, FlockOperation::NonBlockingLockExclusive)?;
+    let workspace = crate::workspace::guard(repo, false)?;
+    let before = inventory(repo, None)?;
+    if !before
+        .get("objects")
+        .is_some_and(|s| objects.metadata().is_ok_and(|m| s.matches(&m)))
+    {
+        return Err(changed());
+    }
+    let plan = mark(repo, &before)?;
+    if inventory(repo, None)? != before {
+        return Err(changed());
+    }
+    let mut out = Vec::new();
+    writeln!(
+        out,
+        "GC {}: {} protected, {} unreferenced, {} object bytes before",
+        if apply { "apply" } else { "preview" },
+        plan.keep.len(),
+        plan.garbage.len(),
+        bytes(&before)
+    )?;
+    for id in &plan.garbage {
+        writeln!(out, "unreferenced {id}")?;
+    }
+    if apply {
+        let staged = Staged::prepare(repo, &before, &plan.keep)?;
+        let retired = staged.publish(repo, &workspace, &before)?;
+        let after = retired.finish(repo, &before)?;
+        writeln!(
+            out,
+            "{} object bytes retained; {} bytes reclaimed (net)",
+            after,
+            i128::from(bytes(&before)) - i128::from(after)
+        )?;
+    } else {
+        writeln!(
+            out,
+            "No changes. Only in an isolated, idle lab repository: cogit gc --apply"
+        )?;
+    }
+    Ok(out)
+}

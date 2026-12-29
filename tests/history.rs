@@ -88,28 +88,18 @@ fn a_missing_parent_is_not_a_shorter_successful_history() {
 }
 
 #[test]
-fn packed_data_is_reported_as_unsupported_not_unborn_or_missing() {
-    for (args, description) in [
-        (["pack-refs", "--all"], "packed-refs"),
-        (["repack", "-ad"], "pack"),
-    ] {
+fn packing_preserves_history_and_does_not_turn_head_into_an_unborn_ref() {
+    for args in [["pack-refs", "--all"], ["repack", "-ad"]] {
         let s = Sandbox::new();
         let ids = graph(&s, true);
+        let before = success(s.cogit().arg("log"));
         success(s.git().args(args));
         assert_eq!(
             success(s.git().args(["rev-parse", "HEAD"])),
             format!("{}\n", ids[0]).as_bytes()
         );
-        let result = s.cogit().arg("log").output().unwrap();
-        assert!(
-            !result.status.success() && result.stdout.is_empty(),
-            "{result:?}"
-        );
-        let message = String::from_utf8(result.stderr).unwrap();
-        assert!(
-            message.contains(description) && message.contains("unsupported"),
-            "{message}"
-        );
+        assert_eq!(success(s.cogit().arg("log")), before);
+        success(s.cogit().args(["check", "--full"]));
         failure(
             s.cogit()
                 .args(["update-ref", "HEAD", &ids[1], &"0".repeat(40)]),

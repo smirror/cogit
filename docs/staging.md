@@ -40,8 +40,27 @@ Nested ignore files, negation, escaping, general glob patterns, and global Git e
 
 ## On disk
 
-The v2 index has a `DIRC` signature, version and entry count, sorted entries, extensions, and a SHA-1 checksum. Integers are big-endian. Each entry includes a NUL-terminated path and padding to an eight-byte boundary. cogit writes zeroes for cached stat fields and reads file contents when comparing. Compare `ls-files --stage` rather than expecting identical index bytes after Git refreshes its cache.
+The v2/v3 index has a `DIRC` signature, version and entry count, sorted entries, extensions, and a SHA-1 checksum. Integers are big-endian. Each entry includes a NUL-terminated path and padding to an eight-byte boundary. Updates take `index.lock`, check the old state, sync the new file and rename it into place.
 
-Only stage 0 is supported. Newly tracked paths use the v3 intent-to-add flag and an empty blob ID until saved. `write-tree` skips these paths. cogit rejects other special flags, required extensions, duplicates, unsorted entries, and paths that would be both a file and a parent directory. It skips optional extensions with uppercase signatures and drops them on rewrite. Updates use an exclusive `index.lock`, validate the old state, sync the new file, and rename it into place.
+Stage 0 holds the selected version. An unresolved path can instead have stages 1 (base), 2 (ours) and 3 (theirs); a missing side has no entry. Inspect these with `cogit ls-files --stage`. `write-tree` refuses unresolved entries rather than choosing a side. Newly tracked files use the v3 intent-to-add flag and the empty blob ID; `write-tree` omits them. Unknown mandatory extensions are errors. Unrecognized optional extensions can be lost on rewrite.
+
+## Inspect a line merge
+
+In a separate clean practice repository, `cogit merge-base --all main topic` lists the best common ancestors. A merge requires exactly one. The [walkthrough](merge.md) uses the conservative default, which compares whole paths. The local `cogit merge --lines topic` instead compares both sides' edits in the base file's line coordinates. It can combine identical changes or text edits separated by unchanged lines. Distinct touching or overlapping edits can conflict. It does not try to line-merge binary data or detect renames.
+
+If the merge stops with unresolved stages, HEAD and working files stay at ours. There are no conflict markers. Use `cogit ls-files --stage` and `cogit cat -p <blob-id>` to inspect the alternatives. Keep tracked files clean.
+
+- `cogit resolve note --take ours` selects stage 2; `--take theirs` selects stage 3. A missing side or `--take delete` selects deletion.
+- `cogit resolve note --file resolution` uses the contents and executable bit of a separate file in the worktree. Review that file before selecting it.
+- After resolving every path, `cogit merge --continue` creates and checks out the two-parent result. To discard the pending resolutions instead, `cogit merge --abort` restores the original index without rewriting working files. [Replaying commits](commits.md#replay-a-change-onto-a-different-parent) handles conflicts differently.
+
+## What can change without changing the tree?
+
+Try these [local implementation labs](internals.md) separately from the walkthrough, starting with a clean save. Compare `ls-files --stage` and the tree ID, not the raw index bytes.
+
+- **File metadata:** `cogit update-index --refresh` checks contents and modes before recording stat data. It does not stage edits. `cogit update-index --stats` counts cache hits, file reads and bytes without updating the index. Even matching timestamps can be too recent to trust. [Stat and cache-tree lab](internals-index.md)
+- **Subtree IDs:** Run `cogit write-tree --stats` twice. The tree ID goes to stdout, the verified blob and reused/rebuilt directory counts to stderr. The optional `TREE` cache can avoid rebuilding directories, not verifying blobs. The command can update this cache in a flat index without pending registrations.
+- **Index layout:** `cogit update-index --split-index` writes a shared base and an overlay with a `link` extension. `--no-split-index` returns to a self-contained index. Neither changes the selected versions or prunes old bases. Keep the overlay and its base together. [Split index lab](internals-split.md)
+- **Files on disk:** `cogit sparse-checkout set src` keeps tracked files under the saved `src` directory and **removes other clean tracked files from disk**. Their entries remain, marked skip-worktree. `cogit sparse-checkout disable` restores skipped files without replacing new arrivals. Use literal directories, not patterns; there are no persistent rules for future files. Disable before switching, merging or changing skipped paths. [Sparse checkout lab](internals-sparse.md)
 
 [Index codec](../src/index.rs) · [Tree construction](../src/snapshot.rs) · [Staging tests](../tests/stage.rs) · [Index tests](../tests/index.rs)

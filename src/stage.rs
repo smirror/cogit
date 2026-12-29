@@ -201,7 +201,16 @@ fn prepare(
         }
     }
     let mut next = index.clone();
+    let skipped = index::skipped(repo)?;
     for path in &selected {
+        if skipped.contains(path) {
+            if selected.len() == 1 && !inputs.is_empty() {
+                return Err(invalid(
+                    "skipped path; run cogit sparse-checkout disable first",
+                ));
+            }
+            continue;
+        }
         if let Some(entry) = index.get(path) {
             if let Some((current, blob)) = work::file(repo, path)? {
                 if saved.get(path) != Some(&current) {

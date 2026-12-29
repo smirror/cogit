@@ -15,7 +15,7 @@ pub const MAX_BLOB_SIZE: u64 = MAX_OBJECT_SIZE;
 const MAX_HEADER_SIZE: usize = 128;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// Git's fanout loose-object store, rooted at `.cogit/objects`.
+/// Git's loose and packed object store, rooted at `.cogit/objects`.
 #[derive(Clone, Debug)]
 pub struct ObjectStore {
     root: PathBuf,
@@ -79,7 +79,7 @@ impl ObjectStore {
         Ok(object_id)
     }
 
-    /// Read, decompress, and verify a blob from its fanout path.
+    /// Read, decompress, and verify a blob.
     pub fn read_blob(&self, object_id: &ObjectId) -> io::Result<Blob> {
         match self.read(object_id)? {
             Object::Blob(blob) => Ok(blob),
@@ -88,39 +88,19 @@ impl ObjectStore {
     }
 
     pub fn read(&self, object_id: &ObjectId) -> io::Result<Object> {
-        match self.read_loose(object_id) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let pack = self.root.join("pack");
-                match require_directory(&pack) {
-                    Ok(()) => {
-                        for entry in fs::read_dir(pack)? {
-                            if entry?
-                                .path()
-                                .extension()
-                                .is_some_and(|s| s == "pack" || s == "idx")
-                            {
-                                return Err(io::Error::new(
-                                    ErrorKind::Unsupported,
-                                    format!(
-                                        "no loose object {object_id}; pack files are unsupported"
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                    Err(e) if e.kind() == ErrorKind::NotFound => (),
-                    Err(e) => return Err(e),
-                }
-                Err(io::Error::new(
-                    ErrorKind::NotFound,
-                    format!("missing loose object {object_id}; check the full ID"),
-                ))
-            }
+        Object::decode(self.read_raw(object_id)?)
+    }
+
+    /// Verified canonical `<type> <size>\0<body>` bytes, without parsing or
+    /// re-encoding the payload. A corrupt loose copy always wins over fallback.
+    pub fn read_raw(&self, object_id: &ObjectId) -> io::Result<Vec<u8>> {
+        match self.read_loose_raw(object_id) {
+            Err(e) if e.kind() == ErrorKind::NotFound => crate::pack::read(&self.root, object_id),
             result => result,
         }
     }
 
-    fn read_loose(&self, object_id: &ObjectId) -> io::Result<Object> {
+    pub(crate) fn read_loose_raw(&self, object_id: &ObjectId) -> io::Result<Vec<u8>> {
         let path = self.path_for(object_id);
         require_directory(&self.root)?;
         require_directory(
@@ -156,7 +136,8 @@ impl ObjectStore {
                 "loose object does not match its requested ID",
             ));
         }
-        Object::decode(raw)
+        crate::pack::split_raw(&raw)?;
+        Ok(raw)
     }
 
     fn path_for(&self, object_id: &ObjectId) -> PathBuf {
@@ -190,7 +171,7 @@ fn ensure_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn require_directory(path: &Path) -> io::Result<()> {
+pub(crate) fn require_directory(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_dir() {
         return Err(invalid_object(format!(
