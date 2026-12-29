@@ -196,7 +196,17 @@ fn both_halves_of_a_medium_save_must_validate_before_publication() {
         put(&s, name, name.as_bytes());
     }
     success(s.git().args(["update-index", "--add", "--"]).args(&names));
-    success(s.git().args(["commit", "-m", "base"]));
+    // A background repack can prune the very loose copy under test and
+    // leave a valid packed fallback. Keep this fixture loose throughout.
+    success(s.git().args([
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+        "commit",
+        "-m",
+        "base",
+    ]));
     put(&s, "f100", b"selected");
     let meta = s.work.join(".cogit");
     let state = || {
@@ -210,7 +220,7 @@ fn both_halves_of_a_medium_save_must_validate_before_publication() {
         .map(|file| fs::read(meta.join(file)).ok())
     };
     let before = state();
-    for path in ["f000", "f511"] {
+    for path in ["f000", "f255", "f256", "f511"] {
         let id = String::from_utf8(success(
             s.git().args(["rev-parse", &format!("HEAD:{path}")]),
         ))
@@ -220,7 +230,24 @@ fn both_halves_of_a_medium_save_must_validate_before_publication() {
         let original = meta.join("aside");
         fs::rename(&object, &original).unwrap();
         fs::write(&object, b"corrupt").unwrap();
-        failure(s.cogit().args(["save", "partial", "f100"]));
+        assert_eq!(fs::read(&object).unwrap(), b"corrupt");
+        failure(s.cogit().args(["cat-file", "-p", id]));
+        let attempt = s
+            .cogit()
+            .args(["save", "partial", "f100"])
+            .output()
+            .unwrap();
+        assert!(
+            !attempt.status.success(),
+            "accepted corrupt {path} ({id}): {attempt:?}"
+        );
+        assert!(attempt.stdout.is_empty());
+        let message = String::from_utf8_lossy(&attempt.stderr);
+        assert!(
+            !message.is_empty() && !message.contains("panicked"),
+            "{attempt:?}"
+        );
+        assert_eq!(fs::read(&object).unwrap(), b"corrupt");
         assert_eq!(state(), before);
         assert_eq!(fs::read(s.work.join("f100")).unwrap(), b"selected");
         assert!(!meta.join("worktree-recovery").exists());

@@ -34,7 +34,12 @@ fn text(base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Vec<u8>> {
     Some(out.concat())
 }
 
-fn combine(repo: &Repository, b: Tracked, o: Tracked, t: Tracked) -> io::Result<Option<Tracked>> {
+pub(super) fn combine(
+    repo: &Repository,
+    b: Tracked,
+    o: Tracked,
+    t: Tracked,
+) -> io::Result<Option<Tracked>> {
     // Regular files only: the executable bit has just two possible values.
     let mode = if b.mode == o.mode { t.mode } else { o.mode };
     let id = if o.id == t.id || t.id == b.id {
@@ -56,18 +61,29 @@ fn combine(repo: &Repository, b: Tracked, o: Tracked, t: Tracked) -> io::Result<
     }))
 }
 
+// Replay deliberately applies a patch at its original paths.
 pub(crate) fn combine_lines(
     repo: &Repository,
     base: &Snapshot,
     ours: &Snapshot,
     theirs: &Snapshot,
 ) -> io::Result<Stages> {
-    let mut result = Stages::new();
     let paths = base
         .keys()
         .chain(ours.keys())
         .chain(theirs.keys())
         .collect::<BTreeSet<_>>();
+    combine_paths(repo, base, ours, theirs, paths)
+}
+
+pub(super) fn combine_paths<'a>(
+    repo: &Repository,
+    base: &Snapshot,
+    ours: &Snapshot,
+    theirs: &Snapshot,
+    paths: impl IntoIterator<Item = &'a Vec<u8>>,
+) -> io::Result<Stages> {
+    let mut result = Stages::new();
     for path in paths {
         let [b, o, t] = [base, ours, theirs].map(|files| files.get(path).copied());
         let clean = if o == t || b == t {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 — 2026-12-29
+
+### Follow a file through a merge
+
+- `merge --lines` now follows unambiguous file moves. An edit on the other side travels to the new name; independent changes to contents and executable mode can combine.
+- Inspect rename/delete and divergent-rename conflicts with `ls-files -u`. Resolve every affected path before `merge --continue`, or use `merge --abort`. Occupied destinations are refused before starting a session.
+- Compare trees and conflict stages with Git in the merge lab. Tied or over-budget similarity candidates remain separate additions and deletions. Directory moves are not inferred. Plain `merge` and replay retain their previous path rules.
+
+No migration is needed. Finish or abort active operations before upgrading and keep a full backup.
+
 ## 0.3.0 — 2026-12-29
 
 ### Sparse index and save performance

@@ -1,15 +1,17 @@
 //! Keep the conservative path-level merge as a baseline for the line lab.
 mod lines;
+mod renames;
 mod session;
 use super::commit_tree;
 pub(crate) use lines::combine_lines;
+pub(super) use renames::merge_snapshots;
 pub use session::{resolve, Resolve};
 
 #[derive(clap::Args)]
 #[command(group(clap::ArgGroup::new("step").required(true).args(["name","resume","abort"])))]
 pub struct Merge {
     name: Option<String>,
-    /// Combine disjoint text edits and record unresolved paths in the index.
+    /// Follow renames, combine disjoint edits and record conflicts in the index.
     #[arg(long, requires = "name")]
     lines: bool,
     /// Publish a resolved line merge.
@@ -159,7 +161,22 @@ pub fn merge(args: Merge) -> io::Result<Vec<u8>> {
         (theirs, "Fast-forward")
     } else {
         let merged = if args.lines {
-            let stages = combine_lines(&repo, &read(base)?, &ws.index, &read(theirs)?)?;
+            let original = read(base)?;
+            let incoming = read(theirs)?;
+            // A conflict stops before checkout. Reject obstructed incoming
+            // names before installing a session as well as at final checkout.
+            for path in incoming.keys() {
+                if !original.contains_key(path)
+                    && !ws.index.contains_key(path)
+                    && cogit::work::file(&repo, path)?.is_some()
+                {
+                    return Err(io::Error::other(format!(
+                        "untracked merge destination {:?}; move it aside before retrying",
+                        String::from_utf8_lossy(path)
+                    )));
+                }
+            }
+            let stages = merge_snapshots(&repo, &original, &ws.index, &incoming)?;
             if stages.keys().any(|(_, n)| *n != 0) {
                 return session::stop(&repo, ws, name, theirs, stages);
             }
