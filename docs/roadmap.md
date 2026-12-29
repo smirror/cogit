@@ -8,8 +8,9 @@
 - **0.2 — work with it.** Register files once, save selected changes, move and restore paths, inspect history and manage names. Practice recovering from a mistaken operation, setting work aside and checking storage without changing it. Configure the CLI independently of Git.
 - **0.3 — implement and measure the internals.** Follow the [implementation labs](internals.md) through cached trees, split and v4 indexes, sparse checkout, diff and text merge, packed refs and reflogs, packs and deltas, GC, commit graphs and local replay. Inspect packs with `verify-pack`. [Sparse index](internals-sparse.md#sparse-index) and [medium-size saves](save-cost.md) show that reducing storage, latency and CPU are different goals.
 - **0.4 — merge across file moves.** Compare [three-way merging after rename detection](internals-merge.md#when-an-edit-follows-a-move) with the path-only control, including ambiguous candidates and the unmerged stages.
+- **0.5 — merge a history with more than one best base.** Construct a [criss-cross history](internals-merge.md#two-best-bases), then compare real common ancestors with a recursively synthesized snapshot.
 
-Next topics, in order: recursive merge bases, blame, interactive rebase, reflog selectors and expiry, split commit graphs, multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
+Next topics, in order: blame, interactive rebase, reflog selectors and expiry, split commit graphs, multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
 
 ## Feature releases
 

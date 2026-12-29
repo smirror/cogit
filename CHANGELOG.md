@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — 2026-12-29
+
+### Merge across criss-cross histories
+
+- `merge --lines` now recursively combines multiple best common ancestors into a virtual snapshot, including clean moves and edits. It never picks an arbitrary ancestor or publishes a synthetic commit.
+- Use `merge-base --all` to see the real candidates. Plain `merge` and single-result `merge-base` still require one best ancestor.
+- Only final-tip conflicts enter a resolution session. Ambiguous virtual bases, missing inputs, unrelated histories or work beyond the recursion limits stop before checkout. The merge lab compares both ancestor sets and final trees with Git.
+
+No on-disk migration is needed. Finish or abort ongoing operations and back up the repository before upgrading.
+
 ## 0.4.0 — 2026-12-29
 
 ### Follow a file through a merge

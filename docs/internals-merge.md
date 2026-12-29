@@ -4,7 +4,53 @@ A two-way diff cannot tell a local addition from a remote deletion. A common anc
 
 ## Choose a base, not a date
 
-Imagine two tips both containing `A` and `B`. If `A` reaches `B` by following parents, `B` is redundant even if its timestamp is later. [`best_bases`](../src/cmd/merge.rs) intersects the two ancestor sets and removes **direct** parents of every common commit. This suffices because all ancestors of a common commit are common too. Inspect `merge-base --all main topic` against Git. Criss-cross histories can leave two incomparable answers. Git's ort strategy can recursively consolidate them; cogit reports both and refuses to integrate without a unique base. No common ancestor also stops the merge. For a fast-forward, [generation pruning](internals-graph.md) can settle ancestry before the full intersection.
+Imagine two tips both containing `A` and `B`. If `A` reaches `B` by following parents, `B` is redundant even if its timestamp is later. [`best_bases`](../src/cmd/merge.rs) intersects the two ancestor sets and removes **direct** parents of every common commit. This suffices because all ancestors of a common commit are common too. Inspect `merge-base --all main topic` against Git. Criss-cross histories can leave two incomparable answers. Plain `merge` and `merge-base` without `--all` still refuse ambiguity. Like Git's ort strategy, `merge --lines` can build a common snapshot recursively. No common ancestor also stops the merge. For a fast-forward, [generation pruning](internals-graph.md) can settle ancestry before the full intersection.
+
+## Two best bases
+
+Imagine that you and a teammate each integrate the other's change before either sees the other's merge. One merge has parents A and B; the other has B and A. Both A and B are now best ancestors. Choosing A alone misclassifies the change already shared from B as a fresh edit on both tips. Sorting by commit time does not help.
+
+Try this with Git 2.38+ and a configured identity in a fresh directory. Save each branch name **before** the first merge so that the second merge is independent.
+
+```sh
+cogit init
+printf 0 >left
+printf 0 >right
+cogit track left right
+cogit save root
+cogit switch topic
+printf A >left
+cogit save A
+cogit branch saved-a
+cogit switch main
+printf B >right
+cogit save B
+cogit branch saved-b
+cogit merge --lines saved-a
+printf BB >right
+cogit save later-b
+cogit switch topic
+cogit merge --lines saved-b
+printf AA >left
+cogit save later-a
+cogit switch main
+g() { git --git-dir=.cogit --work-tree=. "$@"; }
+bases=$(cogit merge-base --all main topic | sort)
+test "$bases" = "$(g merge-base --all main topic | sort)"
+test "$(printf '%s\n' "$bases" | wc -l)" -eq 2
+parents="$(g rev-parse main) $(g rev-parse topic)"
+expected=$(g merge-tree --write-tree main topic)
+cogit merge --lines topic
+test "$(g rev-parse 'HEAD^{tree}')" = "$expected"
+test "$(g log -1 --format=%P)" = "$parents"
+test "$(cat left right)" = AABB
+```
+
+[The planner](../src/cmd/merge/recursive.rs) folds candidates in object-ID order. First find the best bases of A and B themselves, recursively if necessary. Here that is `root`. Merge their snapshots against it: the virtual result is `left=A, right=B`. The tips now each change just one file. With three candidates the virtual parent's ancestry is the **union** of the histories folded so far, not the history of the last one. Repeated sorted prefixes reuse a slot. The final commit still has the two real tips as parents, in caller order.
+
+Validate all real input snapshots before synthesizing any content. No intermediate commit, branch, checkout or index is published; a combined blob can remain unreferenced. Git can carry conflict markers through an intermediate merge. cogit refuses such a base rather than invent a single stage 1. Only conflicts at the final tips create a normal session. Missing data, unrelated histories, more than 16 nested consolidation levels or more than 64 distinct virtual merges also stop the operation.
+
+For K virtual merges, the [ancestor search](../src/cmd/merge.rs) can repeat O(K + 1) times. It shares decoded parent lists but still traverses the sets; add each snapshot merge's rename and diff costs. Memory includes the graph and all retained snapshot maps. Reading real trees and validating their blobs can dominate I/O. Run `cargo test --locked --test merge_bases` for [nested and three-base examples](../tests/merge_bases.rs), missing objects, work limits, abort, resolution and undo.
 
 ## Combine edits, not line numbers in two different files
 
@@ -81,7 +127,7 @@ With V commits and E edges the set-based fallback uses O((V+E) log V) time and O
 From the source root:
 
 ```sh
-cargo test --locked --test merge --test merge_lab --test merge_renames
+cargo test --locked --test merge --test merge_lab --test merge_renames --test merge_bases
 cargo build --release --locked
 python3 -B scripts/lab_merge.py target/release/cogit
 ```
