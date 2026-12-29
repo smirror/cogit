@@ -7,7 +7,7 @@ Start with the [walkthrough](README.md#follow-the-file) if you want to see the b
 1. [Stat hints and cached trees](internals-index.md) → [v4 path compression](internals-index.md#how-does-index-v4-compress-paths) → [split index](internals-split.md) → [sparse checkout](internals-sparse.md)
 2. [Myers, Patience and rename detection](internals-diff.md) → [blame](internals-blame.md)
 3. [Best common ancestors, three-way merging and conflict stages](internals-merge.md)
-4. [Reflogs, packed references and annotated tags](internals-refs.md)
+4. [Reflogs, packed references and annotated tags](internals-refs.md) → [selectors and expiry](internals-expiry.md)
 5. [Pack entries, deltas and lookup](internals-pack.md)
 6. [Reachability and garbage collection](internals-gc.md)
 7. [Topological order, commit graphs, generations and changed paths](internals-graph.md)
@@ -26,7 +26,7 @@ At `69ab6f9a02a07d0f338637a06dd2157dd8dd89f1` the single-path writer already reu
 | 2 | Shortest edit paths, unique-line anchors, inferred moves | `diff --no-index`, `diff -M` | Repeated lines and ties; edit length, candidate count, memory |
 | 2b | Line origins across moves and merges | `blame --line-porcelain HEAD -- PATH` | Repeated lines, missing objects and binary files; diff budget |
 | 3 | Best common ancestors, [virtual bases](internals-merge.md#two-best-bases), file moves, merged line ranges, conflict stages | `merge-base --all`, `ls-files -u`, `write-tree` | Ambiguity, abort and resume; graph visits and line work |
-| 4 | Ref movements, packed names and tag objects | `reflog`, `show-ref -d`, `cat-file` | Shadowed names, locks, undo; bytes and lookups |
+| 4 | Ref movements, numeric selectors, expiry, packed names and tag objects | `reflog`, `show-ref -d`, `cat-file` | Shadowed names, locks, undo; bytes and lookups |
 | 5 | Non-thin packs, offset/reference deltas and sorted indexes | `index-pack`, `verify-pack`, `cat-file` | Invalid bounds and chains; storage vs lookup cost |
 | 6 | Mark, repack and reclaim only proven garbage | `fsck`, `count-objects` | Git cannot see cogit-only roots; count retained and reclaimed bytes |
 | 7 | Topological ordering, commit-graph generations and changed-path Bloom filters | `commit-graph verify`, `rev-list` | False positives vs missed history; compare with exhaustive traversal |

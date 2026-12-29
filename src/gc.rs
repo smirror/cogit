@@ -100,22 +100,66 @@ fn mark(repo: &Repository, files: &Inventory) -> io::Result<Plan> {
     Ok(Plan { keep, garbage: all })
 }
 
+/// Expiry needs the same closed-world integrity proof as GC, but never uses
+/// the GC root set to decide Git reflog reachability. Keep both guards for
+/// the entire transaction, including the final manifest comparison.
+pub(crate) struct Maintenance {
+    _objects: File,
+    workspace: File,
+    before: Inventory,
+    plan: Plan,
+}
+
+impl Maintenance {
+    pub(crate) fn inspect(repo: &Repository) -> io::Result<Self> {
+        let objects = guard(repo, FlockOperation::NonBlockingLockExclusive)?;
+        let workspace = crate::workspace::guard(repo, false)?;
+        let before = inventory(repo, None)?;
+        if !before
+            .get("objects")
+            .is_some_and(|s| objects.metadata().is_ok_and(|m| s.matches(&m)))
+        {
+            return Err(changed());
+        }
+        let plan = mark(repo, &before)?;
+        Ok(Self {
+            _objects: objects,
+            workspace,
+            before,
+            plan,
+        })
+    }
+
+    pub(crate) fn recheck(
+        &self,
+        repo: &Repository,
+        owned: &BTreeSet<std::path::PathBuf>,
+    ) -> io::Result<()> {
+        let held = self.workspace.metadata()?;
+        let current = fs::symlink_metadata(repo.git_dir())?;
+        if held.dev() != current.dev()
+            || held.ino() != current.ino()
+            || inventory::inventory_except(repo, |p| owned.contains(p))? != self.before
+        {
+            return Err(invalid(
+                "repository changed during maintenance; inspect before retrying",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Preview never creates lock files or writes a pack. Apply repeats the entire
 /// proof rather than trusting a previous preview or a list of IDs from a user.
 pub fn run(repo: &Repository, apply: bool) -> io::Result<Vec<u8>> {
-    let objects = guard(repo, FlockOperation::NonBlockingLockExclusive)?;
-    let workspace = crate::workspace::guard(repo, false)?;
-    let before = inventory(repo, None)?;
-    if !before
-        .get("objects")
-        .is_some_and(|s| objects.metadata().is_ok_and(|m| s.matches(&m)))
-    {
-        return Err(changed());
-    }
-    let plan = mark(repo, &before)?;
-    if inventory(repo, None)? != before {
-        return Err(changed());
-    }
+    let inspection = Maintenance::inspect(repo)?;
+    inspection.recheck(repo, &BTreeSet::new())?;
+    let Maintenance {
+        before,
+        workspace,
+        plan,
+        ..
+    } = &inspection;
     let mut out = Vec::new();
     writeln!(
         out,
@@ -123,20 +167,20 @@ pub fn run(repo: &Repository, apply: bool) -> io::Result<Vec<u8>> {
         if apply { "apply" } else { "preview" },
         plan.keep.len(),
         plan.garbage.len(),
-        bytes(&before)
+        bytes(before)
     )?;
     for id in &plan.garbage {
         writeln!(out, "unreferenced {id}")?;
     }
     if apply {
-        let staged = Staged::prepare(repo, &before, &plan.keep)?;
-        let retired = staged.publish(repo, &workspace, &before)?;
-        let after = retired.finish(repo, &before)?;
+        let staged = Staged::prepare(repo, before, &plan.keep)?;
+        let retired = staged.publish(repo, workspace, before)?;
+        let after = retired.finish(repo, before)?;
         writeln!(
             out,
             "{} object bytes retained; {} bytes reclaimed (net)",
             after,
-            i128::from(bytes(&before)) - i128::from(after)
+            i128::from(bytes(before)) - i128::from(after)
         )?;
     } else {
         writeln!(

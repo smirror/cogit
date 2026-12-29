@@ -43,7 +43,9 @@ Use `cogit blame [REV] -- PATH` with a repository-relative path. The default rev
 
 ## Follow a name instead of a parent
 
-`cogit reflog` shows HEAD movements newest first. Use `cogit reflog main` for a branch or `cogit reflog refs/tags/release` for a tag. A switch can move HEAD between branches at the **same** ID. The displayed `HEAD@{0}` is a label, not supported revision syntax. The [undo cursor](operations.md) also tracks file and index changes; a reflog does not.
+`cogit reflog` shows HEAD movements newest first. Use `cogit reflog main` for a branch or `cogit reflog refs/tags/release` for a tag. A switch can move HEAD between branches at the **same** ID. Use `cogit rev-parse 'HEAD@{0}'` for the current value, `cogit show 'main@{1}'` for the previous branch value. These are movements, not parents. Only numeric HEAD and branch selectors are supported. The [undo cursor](operations.md) also tracks file and index changes; a reflog does not.
+
+For [explicit expiry](internals-expiry.md), preview `cogit reflog expire main --expire 1100000000` in a practice repository. Use absolute Unix seconds; `--expire-unreachable` can supply a separate cutoff. `--apply` recomputes the plan and irreversibly removes matching log records. It is not part of undo or automatic GC. Back up everything and stop other writers first.
 
 `cogit pack-refs` (also `--all`) writes direct refs into `.cogit/packed-refs` and removes matching loose copies. Symbolic refs stay loose. A later loose value wins; only absence allows fallback. Compare `cogit rev main` before and after packing. This changes how names are stored, not the [objects](objects.md) they name. See the [refs lab](internals-refs.md).
 

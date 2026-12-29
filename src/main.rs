@@ -138,11 +138,13 @@ enum Command {
         #[arg(short = 'd', long)]
         delete: bool,
     },
-    /// Show ref movements, newest first, separately from undo history.
+    /// Show ref movements, newest first, or explicitly expire a single log.
+    #[command(args_conflicts_with_subcommands = true, disable_help_subcommand = true)]
     Reflog {
-        /// HEAD, a local branch or a full ref name.
-        #[arg(default_value = "HEAD")]
-        reference: String,
+        /// HEAD (default), a local branch or a full ref name.
+        reference: Option<String>,
+        #[command(subcommand)]
+        action: Option<ReflogAction>,
     },
     /// Compact direct refs into packed-refs and prune matching loose copies.
     PackRefs {
@@ -328,7 +330,7 @@ enum Command {
     /// Inspect a stored Git object.
     #[command(visible_alias = "cat")]
     CatFile(CatFileArgs),
-    /// Resolve HEAD, a local branch, full ref or full object ID.
+    /// Resolve HEAD, a branch, full ref, object ID, HEAD@{n} or branch@{n}.
     #[command(visible_alias = "rev")]
     RevParse { revision: String },
     /// Move a loose ref only if its current ID matches OLD. Leaves worktree files alone.
@@ -383,6 +385,39 @@ enum SparseAction {
     Disable,
 }
 
+#[derive(Subcommand)]
+enum ReflogAction {
+    /// Preview expiry in an idle practice repo. Supply at least one Unix cutoff.
+    Expire {
+        /// HEAD or one local branch.
+        reference: Option<String>,
+        /// Expire all entries strictly older than this Unix second.
+        #[arg(long, value_name = "SECONDS", value_parser = cutoff)]
+        expire: Option<u64>,
+        /// Also expire older entries with an unreachable old or new commit.
+        #[arg(long, value_name = "SECONDS", value_parser = cutoff)]
+        expire_unreachable: Option<u64>,
+        /// Only enumerate candidates (default).
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        /// Permanently discard the listed movements, not commits or undo records.
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+fn cutoff(raw: &str) -> Result<u64, &'static str> {
+    let raw = raw.strip_prefix('@').unwrap_or(raw);
+    raw.parse::<i64>()
+        .ok()
+        .filter(|&n| {
+            raw.bytes().all(|b| b.is_ascii_digit())
+                && chrono::DateTime::from_timestamp(n, 0).is_some()
+        })
+        .map(|n| n as u64)
+        .ok_or("expected nonnegative Unix seconds")
+}
+
 #[derive(Args)]
 struct CatFileArgs {
     #[command(flatten)]
@@ -412,7 +447,10 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         | Command::Config(_)
         | Command::Completions { .. }
         | Command::HashObject { write: false, .. }
-        | Command::Gc { .. } => None,
+        | Command::Gc { .. }
+        | Command::Reflog {
+            action: Some(_), ..
+        } => None,
         _ => Some(cogit::gc::shared_guard(&Repository::discover(".")?)?),
     };
     match command {
@@ -443,8 +481,35 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             cogit::stage::unpick(&Repository::discover(".")?, &paths)?;
             Ok(Vec::new())
         }
-        Command::Reflog { reference } => {
-            Ok(Repository::discover(".")?.reflog(&reference)?.into_bytes())
+        Command::Reflog { reference, action } => {
+            let repo = Repository::discover(".")?;
+            let out = match action {
+                None => repo.reflog(reference.as_deref().unwrap_or("HEAD"))?,
+                // Keep the existing short-name display even for a branch named expire.
+                Some(ReflogAction::Expire {
+                    reference: None,
+                    expire: None,
+                    expire_unreachable: None,
+                    dry_run: false,
+                    apply: false,
+                }) => repo.reflog("expire")?,
+                Some(ReflogAction::Expire {
+                    reference: Some(name),
+                    expire,
+                    expire_unreachable,
+                    apply,
+                    ..
+                }) if expire.is_some() || expire_unreachable.is_some() => repo.expire_reflog(
+                    &name,
+                    expire.unwrap_or(0),
+                    expire_unreachable.unwrap_or(0),
+                    apply,
+                )?,
+                _ => return Err(io::Error::other(
+                    "supply one reflog name and --expire or --expire-unreachable with Unix seconds",
+                )),
+            };
+            Ok(out.into_bytes())
         }
         Command::PackRefs { .. } => {
             Repository::discover(".")?.pack_refs()?;
