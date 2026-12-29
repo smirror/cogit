@@ -1,5 +1,6 @@
 //! Keep the conservative path-level merge as a baseline for the line lab.
 mod lines;
+mod recursive;
 mod renames;
 mod session;
 use super::commit_tree;
@@ -35,10 +36,10 @@ type Graph = BTreeMap<ObjectId, Vec<ObjectId>>;
 fn ancestors(
     repo: &Repository,
     graph: &mut Graph,
-    tip: ObjectId,
+    tips: &[ObjectId],
 ) -> io::Result<BTreeSet<ObjectId>> {
     let mut result = BTreeSet::new();
-    let mut visit = vec![tip];
+    let mut visit = tips.to_vec();
     let store = repo.objects();
     while let Some(id) = visit.pop() {
         if !result.insert(id) {
@@ -60,12 +61,12 @@ fn ancestors(
 
 fn best_bases(
     repo: &Repository,
-    ours: ObjectId,
+    graph: &mut Graph,
+    ours: &[ObjectId],
     theirs: ObjectId,
 ) -> io::Result<BTreeSet<ObjectId>> {
-    let mut graph = Graph::new();
-    let left = ancestors(repo, &mut graph, ours)?;
-    let right = ancestors(repo, &mut graph, theirs)?;
+    let left = ancestors(repo, graph, ours)?;
+    let right = ancestors(repo, graph, &[theirs])?;
     let mut best: BTreeSet<_> = left.intersection(&right).copied().collect();
     // Every ancestor of a common node is common too. Remove all direct parents
     // of common nodes, leaving only maximal common nodes, regardless of dates.
@@ -80,7 +81,7 @@ fn best_bases(
 pub fn bases(left: &str, right: &str, all: bool) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let id = |name| repo.peeled_revision(name).map(|pair| pair.0);
-    let best = best_bases(&repo, id(left)?, id(right)?)?;
+    let best = best_bases(&repo, &mut Graph::new(), &[id(left)?], id(right)?)?;
     if !all || best.is_empty() {
         unique(&best)?;
     }
@@ -127,6 +128,11 @@ fn combine(base: &Snapshot, ours: &Snapshot, theirs: &Snapshot) -> io::Result<Sn
     Ok(result)
 }
 
+fn read(repo: &Repository, id: ObjectId) -> io::Result<Snapshot> {
+    snapshot::from_commit(repo, id)
+        .map_err(|e| io::Error::other(format!("merge conflict or unsupported tree: {e}")))
+}
+
 pub fn merge(args: Merge) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let Some(name) = args.name.as_deref() else {
@@ -142,27 +148,19 @@ pub fn merge(args: Merge) -> io::Result<Vec<u8>> {
     let theirs = source
         .id
         .ok_or_else(|| io::Error::other("unknown branch; use branch to list local names"))?;
-    let base = if cogit::graph::is_ancestor(&repo, ours, theirs)? {
-        ours
-    } else if cogit::graph::is_ancestor(&repo, theirs, ours)? {
-        theirs
-    } else {
-        unique(&best_bases(&repo, ours, theirs)?)?
-    };
-    if base == theirs {
+    let fast_forward = cogit::graph::is_ancestor(&repo, ours, theirs)?;
+    if ours == theirs || (!fast_forward && cogit::graph::is_ancestor(&repo, theirs, ours)?) {
         return Ok(b"Already up to date\n".to_vec());
     }
-    let read = |id| {
-        snapshot::from_commit(&repo, id)
-            .map_err(|e| io::Error::other(format!("merge conflict or unsupported tree: {e}")))
-    };
-    let (id, action) = if base == ours {
-        read(theirs)?;
+    let (id, action) = if fast_forward {
+        read(&repo, theirs)?;
         (theirs, "Fast-forward")
     } else {
+        let mut graph = Graph::new();
+        let best = best_bases(&repo, &mut graph, &[ours], theirs)?;
         let merged = if args.lines {
-            let original = read(base)?;
-            let incoming = read(theirs)?;
+            let incoming = read(&repo, theirs)?;
+            let original = recursive::consolidate(&repo, &mut graph, &best)?;
             // A conflict stops before checkout. Reject obstructed incoming
             // names before installing a session as well as at final checkout.
             for path in incoming.keys() {
@@ -182,7 +180,11 @@ pub fn merge(args: Merge) -> io::Result<Vec<u8>> {
             }
             session::resolved(stages)?
         } else {
-            combine(&read(base)?, &ws.index, &read(theirs)?)?
+            combine(
+                &read(&repo, unique(&best)?)?,
+                &ws.index,
+                &read(&repo, theirs)?,
+            )?
         };
         let tree = snapshot::write_tree(&repo, &merged)?;
         let id = commit_tree::create(

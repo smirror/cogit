@@ -41,11 +41,13 @@ def chapter(name, tmp):
     if name in ('index', 'sparse', 'merge', 'pack'):
         subprocess.run([BIN, 'init'], cwd=work, env=env, check=True)
     for i, script in enumerate(blocks):
-        inside = name in ('index', 'sparse') or (name == 'pack' and i == 0) or (name == 'merge' and i == 1)
+        inside = name in ('index', 'sparse', 'merge') or (name == 'pack' and i == 0)
         cwd = work if inside else ROOT
-        if name == 'merge' and i == 0:
-            cwd = tmp / 'rename'
+        if name == 'merge' and script.startswith('cogit init\n'):
+            cwd = tmp / f'merge-{i}'
             cwd.mkdir()
+        elif name == 'merge' and script.startswith('cargo test '):
+            cwd = ROOT
         print(f'=== {name} example {i + 1} ===', flush=True)
         subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=cwd,
                        env=env, check=True)

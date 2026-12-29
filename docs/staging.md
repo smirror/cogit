@@ -49,7 +49,7 @@ Stage 0 holds the selected version. An unresolved path can instead have stages 1
 
 ## Inspect a line merge
 
-In a separate clean practice repository, `cogit merge-base --all main topic` lists the best common ancestors. A merge requires exactly one. The [walkthrough](merge.md) uses the conservative default, which compares whole paths. The local `cogit merge --lines topic` instead compares both sides' edits in the base file's line coordinates. It can combine identical changes or text edits separated by unchanged lines. Distinct touching or overlapping edits can conflict. It does not try to line-merge binary data or detect renames.
+In a separate clean practice repository, `cogit merge-base --all main topic` lists the best common ancestors. Plain `merge` requires exactly one; `merge --lines` can [consolidate multiple clean bases](internals-merge.md#two-best-bases). The [walkthrough](merge.md) uses the conservative default, which compares whole paths. The local `cogit merge --lines topic` instead compares both sides' edits in the base file's line coordinates. It can combine identical changes or text edits separated by unchanged lines. Distinct touching or overlapping edits can conflict. It does not try to line-merge binary data or detect renames.
 
 If the merge stops with unresolved stages, HEAD and working files stay at ours. There are no conflict markers. Use `cogit ls-files --stage` and `cogit cat -p <blob-id>` to inspect the alternatives. Keep tracked files clean.
 
