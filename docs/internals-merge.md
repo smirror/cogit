@@ -8,9 +8,40 @@ Imagine two tips both containing `A` and `B`. If `A` reaches `B` by following pa
 
 ## Combine edits, not line numbers in two different files
 
-[`combine_lines`](../src/cmd/merge/lines.rs) first accepts equal versions and one-sided additions, deletions or edits by object ID and mode. For two changed files, handle the executable bit separately. If necessary, compute two [Myers scripts](internals-diff.md) relative to the **same base**. Sort replacement ranges, coalesce identical edits, and copy unchanged slices between them. Inserting before line 2 on one side cannot move a line-8 edit on the other side. Adjacent or overlapping hunks without an unchanged separator are conflicts. Non-UTF-8 or NUL-containing content with different concurrent edits, delete/modify and unlike add/add pairs also require a choice. No rename inference, recursive directory conflict resolution or custom merge drivers.
+[`combine_paths`](../src/cmd/merge/lines.rs) first accepts equal versions and one-sided additions, deletions or edits by object ID and mode. For two changed files, handle the executable bit separately. If necessary, compute two [Myers scripts](internals-diff.md) relative to the **same base**. Sort replacement ranges, coalesce identical edits, and copy unchanged slices between them. Inserting before line 2 on one side cannot move a line-8 edit on the other side. Adjacent or overlapping hunks without an unchanged separator are conflicts. Non-UTF-8 or NUL-containing content with different concurrent edits, delete/modify and unlike add/add pairs also require a choice. There is no recursive directory conflict resolution or custom merge driver.
 
 Like Git, an unresolved path can have up to three index records with the same name: 1 = base, 2 = ours, 3 = theirs. A missing side is absent, not an empty blob. Other paths have their merged entry at stage 0. Unlike Git, cogit does **not** install partly merged files or conflict markers. Keep the original checkout clean; use a separate input file for a manual resolution. Disable sparse checkout first.
+
+## When an edit follows a move
+
+Suppose the base contains `story`. One side moves it to `chapter`, the other fixes its last line. A path-only algorithm sees a delete/modify conflict and an unrelated addition. But Git does not store move instructions, even for `mv`: we have to infer a correspondence **twice**, from the same base to each tip, before comparing edits.
+
+1. [Detect file moves](../src/delta_diff/rename.rs) independently. A unique exact ID match works even for binary blobs. Inexact text matches must be mutual unique best choices scoring at least 50%. Ties stay unmatched. Above 10,000 inexact pairs per side, keep only exact moves. [The diff lab](internals-diff.md) explains why Git's similarity heuristic can differ.
+2. [Reserve output names](../src/cmd/merge/renames.rs) before merging contents. A destination that is another independent addition or move, or a file/directory collision, stops the operation. Consume the source and destination only once. Otherwise a later path pass could replace a merged file with the original addition.
+3. Merge bytes and mode against the original base, at the chosen destination. If both sides chose the same name this works too. Rename/delete needs stage 1 and the surviving stage at the **new** name. Two destinations need the old stage 1 and separate stage 2 and 3 names. If disjoint edits can combine, both candidates get the combined bytes. If they overlap, cogit keeps each side's version rather than generating marker blobs.
+
+Try this in a separate empty practice directory with a configured identity (Git 2.38+ for `merge-tree --write-tree`):
+
+```sh
+cogit init
+printf 'one\ntwo\nthree\nfour\nfive\n' >story
+cogit track story
+cogit save base
+cogit switch topic
+cogit mv story chapter
+cogit save move
+cogit switch main
+printf 'one\ntwo\nthree\nfour\nFIVE\n' >story
+cogit save edit
+g() { git --git-dir=.cogit --work-tree=. "$@"; }
+expected=$(g merge-tree --write-tree main topic)
+cogit merge --lines topic
+test "$(g rev-parse 'HEAD^{tree}')" = "$expected"
+test ! -e story
+test "$(tail -1 chapter)" = FIVE
+```
+
+Run `cargo test --locked --test merge_renames` for [the Git oracle](../tests/merge_renames.rs). For conflicts it runs Git's actual merge in an independent repository and compares `ls-files -u -z`, not just diagnostics. The ordered snapshot maps take O(P log P) path work and O(P) entries for P names with bounded lengths. Similarity can require a quadratic number of comparisons before the cap. It reads candidate contents and keeps destination line signatures in memory; exact matches avoid that extra I/O. No hidden rename log needs to survive a crash. Default `merge` stays conservative; replay still applies changes by original path.
 
 ## Observe a conflict
 
@@ -50,7 +81,7 @@ With V commits and E edges the set-based fallback uses O((V+E) log V) time and O
 From the source root:
 
 ```sh
-cargo test --locked --test merge --test merge_lab
+cargo test --locked --test merge --test merge_lab --test merge_renames
 cargo build --release --locked
 python3 -B scripts/lab_merge.py target/release/cogit
 ```
