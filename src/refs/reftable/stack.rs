@@ -1,0 +1,309 @@
+//! tables.list is the sole commit point. Never scan for unlisted tables or
+//! steal a stale lock. Readers can retry if a native compaction raced them.
+use super::*;
+use std::hash::{BuildHasher, RandomState};
+use std::os::unix::fs::MetadataExt;
+
+const LIST: &str = "reftable/tables.list";
+const LIST_LIMIT: usize = 64 * 1024;
+const STACK_LIMIT: usize = 64 * 1024 * 1024;
+const DECODE_LIMIT: usize = 128 * 1024 * 1024;
+
+fn read(repo: &Repository, path: &str, limit: usize) -> io::Result<Vec<u8>> {
+    let file = regular(repo, path)?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(invalid("oversized reftable stack"));
+    }
+    Ok(bytes)
+}
+
+fn list(repo: &Repository) -> io::Result<String> {
+    let names = String::from_utf8(read(repo, LIST, LIST_LIMIT)?)
+        .map_err(|_| invalid("invalid tables.list"))?;
+    if !names.ends_with('\n') || names.contains('\r') {
+        return Err(invalid("empty or truncated tables.list"));
+    }
+    Ok(names)
+}
+
+fn range(name: &str) -> io::Result<(u64, u64)> {
+    let bad = || invalid("invalid reftable filename in tables.list");
+    let mut parts = name.strip_suffix(".ref").ok_or_else(bad)?.split('-');
+    let mut number = || {
+        let value = parts
+            .next()
+            .and_then(|v| v.strip_prefix("0x"))
+            .ok_or_else(bad)?;
+        if !(12..=16).contains(&value.len()) || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(bad());
+        }
+        u64::from_str_radix(value, 16).map_err(|_| bad())
+    };
+    let bounds = (number()?, number()?);
+    let suffix = parts.next().ok_or_else(bad)?;
+    if parts.next().is_some() || suffix.len() != 8 || !suffix.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(bad());
+    }
+    Ok(bounds)
+}
+
+#[derive(Default)]
+pub(super) struct Stack {
+    names: String,
+    bytes: Vec<Vec<u8>>,
+    pub records: Records,
+    pub min: u64,
+    pub max: u64,
+}
+
+impl Stack {
+    pub fn read(repo: &Repository) -> io::Result<Self> {
+        let names = list(repo)?;
+        let mut stack = Self::default();
+        let mut budget = DECODE_LIMIT;
+        let mut remaining = STACK_LIMIT;
+        for name in names.lines() {
+            let (min, max) = range(name)?;
+            if min <= stack.max {
+                return Err(invalid("unordered or overlapping reftable stack"));
+            }
+            let bytes = read(repo, &format!("reftable/{name}"), remaining)?;
+            remaining -= bytes.len();
+            if codec::decode(&bytes, &mut stack.records, &mut budget)? != (min, max) {
+                return Err(invalid("reftable update range mismatch"));
+            }
+            if stack.bytes.is_empty() {
+                stack.min = min;
+            }
+            stack.max = max;
+            stack.bytes.push(bytes);
+        }
+        stack.names = names;
+        stack.records.finish_snapshot()?;
+        if list(repo)? != stack.names {
+            return Err(changed());
+        }
+        Ok(stack)
+    }
+
+    fn recheck(&self, repo: &Repository) -> io::Result<()> {
+        if self.names.is_empty() {
+            return match fs::symlink_metadata(repo.git_dir().join(LIST)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                _ => Err(changed()),
+            };
+        }
+        if !repo.reftable()? || list(repo)? != self.names {
+            return Err(changed());
+        }
+        for (name, bytes) in self.names.lines().zip(&self.bytes) {
+            if read(repo, &format!("reftable/{name}"), bytes.len())? != *bytes {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::refs) struct Writer<'a> {
+    pub(super) repo: &'a Repository,
+    pub(super) base: Stack,
+    lock: RefLock<'static>,
+}
+
+impl<'a> Writer<'a> {
+    pub fn acquire(repo: &'a Repository) -> io::Result<Self> {
+        if !repo.reftable()? {
+            return Err(invalid("operation requires reftable storage"));
+        }
+        let lock = RefLock::lock_path(repo, LIST, false)?;
+        let base = Stack::read(repo)?;
+        Ok(Self { repo, base, lock })
+    }
+
+    pub fn compact(self) -> io::Result<()> {
+        // The footer CRC does not cover payloads. Do not retire the source
+        // stack if a live direct tip is unreadable or its peel hint disagrees.
+        let mut checked = BTreeMap::new();
+        for (name, (_, value)) in &self.base.records.refs {
+            let Some(Value::Direct(id, peeled)) = value else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) = checked.entry(*id) {
+                let object = self.repo.objects().read(id)?;
+                let is_commit = matches!(object, Object::Commit(_));
+                entry.insert((is_commit, self.repo.peel(*id, object)?.0));
+            }
+            let (commit, actual) = checked[id];
+            if ((name == "HEAD" || name.starts_with("refs/heads/")) && !commit)
+                || peeled.is_some_and(|p| p != actual)
+            {
+                return Err(invalid("invalid reftable tip or peel cache"));
+            }
+        }
+        let data = codec::encode(&self.base.records, self.base.min, self.base.max)?;
+        let (min, max) = (self.base.min, self.base.max);
+        self.publish(data, min, max, true)
+    }
+
+    // Sync the new immutable file and its directory before committing the
+    // manifest. A failure before rename leaves only an ignorable orphan. A
+    // failure after rename never retires old data before the directory sync.
+    pub(super) fn publish(
+        mut self,
+        bytes: Vec<u8>,
+        min: u64,
+        max: u64,
+        compact: bool,
+    ) -> io::Result<()> {
+        let repo = self.repo;
+        let lock = &mut self.lock;
+        if !lock.owns_lock()? || lock.file.metadata()?.len() != 0 {
+            return Err(changed());
+        }
+        let mut names = if compact {
+            String::new()
+        } else {
+            self.base.names.clone()
+        };
+        let suffix = RandomState::new().hash_one((min, max)) as u32;
+        let name = format!("0x{min:012x}-0x{max:012x}-{suffix:08x}.ref");
+        names.push_str(&name);
+        names.push('\n');
+        if names.len() > LIST_LIMIT || bytes.len() > STACK_LIMIT {
+            return Err(invalid("reftable stack too large; compact first"));
+        }
+        // Don't publish a stack we cannot read back, including decode limits.
+        let mut budget = DECODE_LIMIT;
+        let mut remaining = STACK_LIMIT;
+        let mut verify = Records::default();
+        if !compact {
+            for raw in &self.base.bytes {
+                remaining -= raw.len();
+                codec::decode(raw, &mut verify, &mut budget)?;
+            }
+        }
+        if bytes.len() > remaining || codec::decode(&bytes, &mut verify, &mut budget)? != (min, max)
+        {
+            return Err(invalid("invalid or oversized reftable output"));
+        }
+        verify.finish_snapshot()?;
+        let paths: Vec<_> = self
+            .base
+            .names
+            .lines()
+            .filter(|_| compact)
+            .map(|n| format!("reftable/{n}"))
+            .collect();
+        // Native Git may be compacting with only the individual table locks.
+        let retiring = paths
+            .iter()
+            .map(|p| RefLock::lock_path(repo, p, false))
+            .collect::<io::Result<Vec<_>>>()?;
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut file = File::from(openat(
+            &lock.dir,
+            name.as_str(),
+            flags,
+            Mode::from_raw_mode(0o666),
+        )?);
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        lock.dir.sync_all()?;
+        lock.file.write_all(names.as_bytes())?;
+        lock.file.sync_all()?;
+        let current = fs::symlink_metadata(repo.git_dir().join("reftable"))?;
+        let held = lock.dir.metadata()?;
+        if (held.dev(), held.ino()) != (current.dev(), current.ino())
+            || !lock.matches(&file, &name)?
+            || read(repo, &format!("reftable/{name}"), bytes.len())? != bytes
+            || !lock.owns_lock()?
+            || read(repo, "reftable/tables.list.lock", LIST_LIMIT)? != names.as_bytes()
+        {
+            return Err(changed());
+        }
+        self.base.recheck(repo)?;
+        for guard in &retiring {
+            if !guard.owns_lock()? {
+                return Err(changed());
+            }
+        }
+        if !lock.owns_lock()? {
+            return Err(changed());
+        }
+        lock.commit()?;
+        lock.dir.sync_all()?;
+        for ((guard, path), raw) in retiring.iter().zip(&paths).zip(&self.base.bytes) {
+            if guard.owns_lock()? && read(repo, path, raw.len())? == *raw {
+                guard.remove()?;
+            }
+        }
+        if compact {
+            lock.dir.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn init(repo: &Repository) -> io::Result<()> {
+    let lock = RefLock::lock_path(repo, LIST, false)?;
+    let writer = Writer {
+        repo,
+        base: Stack::default(),
+        lock,
+    };
+    let mut records = Records::default();
+    records.refs.insert(
+        "HEAD".into(),
+        (1, Some(Value::Symbolic("refs/heads/main".into()))),
+    );
+    writer.publish(codec::encode(&records, 1, 1)?, 1, 1, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::RefFormat;
+
+    #[test]
+    fn recheck_before_rename_rejects_stale_input_and_displaced_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) =
+            Repository::init_with_format(root.path(), Some(RefFormat::Reftable)).unwrap();
+        let list = repo.git_dir().join(LIST);
+        let lock = list.with_extension("list.lock");
+        let original = fs::read_to_string(&list).unwrap();
+        let path = list.parent().unwrap().join(original.trim_end());
+        let bytes = fs::read(&path).unwrap();
+
+        let acquired = Writer::acquire(&repo).unwrap();
+        fs::write(&list, "replacement\n").unwrap();
+        assert!(acquired.compact().is_err());
+        assert_eq!(fs::read(&list).unwrap(), b"replacement\n");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!lock.exists());
+        fs::write(&list, &original).unwrap();
+
+        let acquired = Writer::acquire(&repo).unwrap();
+        fs::write(&path, "changed").unwrap();
+        assert!(acquired.compact().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"changed");
+        fs::write(&path, &bytes).unwrap();
+
+        let acquired = Writer::acquire(&repo).unwrap();
+        fs::remove_file(&lock).unwrap();
+        fs::write(&lock, b"foreign").unwrap();
+        assert!(acquired.compact().is_err());
+        assert_eq!(fs::read(&lock).unwrap(), b"foreign");
+        assert_eq!(fs::read_to_string(&list).unwrap(), original);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            repo.resolve_ref("HEAD").unwrap().target(),
+            "refs/heads/main"
+        );
+    }
+}

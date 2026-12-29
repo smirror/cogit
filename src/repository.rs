@@ -17,11 +17,21 @@ const DIRECTORIES: &[&str] = &[
     "refs/tags",
     "info",
 ];
+const EXCLUDE: (&str, &str) = ("info/exclude", "# Local ignore patterns, one per line.\n");
 const FILES: &[(&str, &str)] = &[
     ("config", CONFIG),
-    ("info/exclude", "# Local ignore patterns, one per line.\n"),
+    EXCLUDE,
     ("HEAD", "ref: refs/heads/main\n"),
 ];
+
+const TABLE_HEAD: &str = "ref: refs/heads/.invalid\n";
+const TABLE_HEADS: &str = "this repository uses the reftable format\n";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RefFormat {
+    Files,
+    Reftable,
+}
 
 #[derive(Debug)]
 pub struct Repository {
@@ -68,7 +78,7 @@ impl Repository {
                     format!("incomplete repository: {}", repo.git_dir.display()),
                 ));
             }
-            repo.config_text()?;
+            repo.ref_format()?;
             return Ok(repo);
         }
         Err(io::Error::new(
@@ -79,6 +89,10 @@ impl Repository {
 
     /// Read local settings only after checking the file type and repository format.
     pub fn config_text(&self) -> io::Result<String> {
+        self.config().map(|(config, _)| config)
+    }
+
+    fn config(&self) -> io::Result<(String, RefFormat)> {
         let path = self.git_dir.join("config");
         if !exists_as(&path, Metadata::is_file)? {
             return Err(io::Error::new(
@@ -89,8 +103,58 @@ impl Repository {
         check_format(&path)
     }
 
+    // Check both the declaration and Git's deliberately unusable files-backend
+    // sentinels. Never infer an empty files repository from a damaged stack.
+    pub fn ref_format(&self) -> io::Result<RefFormat> {
+        let (_, format) = self.config()?;
+        let table = exists_as(&self.git_dir.join("reftable"), Metadata::is_dir)?;
+        let head = self.git_dir.join("HEAD");
+        let heads = self.git_dir.join("refs/heads");
+        let refs = exists_as(&self.git_dir.join("refs"), Metadata::is_dir)?;
+        let sentinel = exists_as(&head, Metadata::is_file)?
+            && fs::symlink_metadata(&head)?.len() == TABLE_HEAD.len() as u64
+            && fs::read(head)? == TABLE_HEAD.as_bytes();
+        if table != (format == RefFormat::Reftable) || table != sentinel {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "inconsistent reftable repository layout",
+            ));
+        }
+        if table {
+            if !refs
+                || !exists_as(&heads, Metadata::is_file)?
+                || fs::symlink_metadata(&heads)?.len() != TABLE_HEADS.len() as u64
+                || fs::read(heads)? != TABLE_HEADS.as_bytes()
+                || !exists_as(
+                    &self.git_dir.join("reftable/tables.list"),
+                    Metadata::is_file,
+                )?
+            {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "incomplete reftable repository layout",
+                ));
+            }
+        } else if refs {
+            // A missing directory is repairable, a reftable sentinel is not.
+            exists_as(&heads, Metadata::is_dir)?;
+        }
+        Ok(format)
+    }
+
+    pub(crate) fn reftable(&self) -> io::Result<bool> {
+        Ok(self.ref_format()? == RefFormat::Reftable)
+    }
+
     /// Initialize exactly this work tree. Existing files are never truncated.
     pub fn init(work_tree: impl AsRef<Path>) -> io::Result<(Self, InitStatus)> {
+        Self::init_with_format(work_tree, None)
+    }
+
+    pub fn init_with_format(
+        work_tree: impl AsRef<Path>,
+        requested: Option<RefFormat>,
+    ) -> io::Result<(Self, InitStatus)> {
         let root = directory(work_tree.as_ref())?;
         if root.iter().any(|part| {
             let name = part.as_encoded_bytes();
@@ -112,6 +176,58 @@ impl Repository {
             dirs.push(repo.git_dir.clone());
             InitStatus::Created
         };
+        if status == InitStatus::Reinitialized {
+            let existing = if exists_as(&repo.git_dir.join("config"), Metadata::is_file)? {
+                repo.ref_format()?
+            } else if exists_as(&repo.git_dir.join("reftable"), Metadata::is_dir)? {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "missing reftable configuration",
+                ));
+            } else {
+                RefFormat::Files
+            };
+            if requested.is_some_and(|format| format != existing) {
+                return Err(io::Error::new(
+                    ErrorKind::Unsupported,
+                    "init cannot migrate reference storage",
+                ));
+            }
+            if existing == RefFormat::Reftable {
+                let repo = Self::discover(root)?;
+                repo.resolve_ref("HEAD")?;
+                return Ok((repo, status));
+            }
+        } else if requested == Some(RefFormat::Reftable) {
+            fs::create_dir(&repo.git_dir)?;
+            for name in [
+                "reftable",
+                "objects",
+                "objects/info",
+                "objects/pack",
+                "refs",
+                "info",
+            ] {
+                fs::create_dir(repo.git_dir.join(name))?;
+            }
+            let config = CONFIG.replace("version = 0", "version = 1")
+                + "[extensions]\n\trefStorage = reftable\n";
+            for (name, contents) in [
+                ("config", config.as_str()),
+                ("HEAD", TABLE_HEAD),
+                ("refs/heads", TABLE_HEADS),
+                EXCLUDE,
+            ] {
+                let mut file = File::create_new(repo.git_dir.join(name))?;
+                file.write_all(contents.as_bytes())?;
+                file.sync_all()?;
+            }
+            crate::refs::reftable::init(&repo)?;
+            for dir in [repo.git_dir.join("refs"), repo.git_dir.clone(), root] {
+                File::open(dir)?.sync_all()?;
+            }
+            return Ok((repo, status));
+        }
         for name in DIRECTORIES {
             let path = repo.git_dir.join(name);
             if !exists_as(&path, Metadata::is_dir)? {
@@ -122,8 +238,11 @@ impl Repository {
             let path = repo.git_dir.join(name);
             if !exists_as(&path, Metadata::is_file)? {
                 files.push((path, contents));
-            } else if name == "config" {
-                check_format(&path)?;
+            } else if name == "config" && check_format(&path)?.1 != RefFormat::Files {
+                return Err(io::Error::new(
+                    ErrorKind::Unsupported,
+                    "ref format changed during init",
+                ));
             }
         }
         for dir in dirs {
@@ -136,15 +255,19 @@ impl Repository {
     }
 }
 
-/// Only Git's original (implicit or explicit v0) SHA-1 layout is supported.
+/// Only Git's original SHA-1 files layout or v1 SHA-1 reftable is supported.
 /// Reject extensions and config indirection rather than guessing their effect.
 /// This check also runs before `init` repairs a single entry.
-fn check_format(path: &Path) -> io::Result<String> {
+fn check_format(path: &Path) -> io::Result<(String, RefFormat)> {
     let unsupported = || {
         io::Error::new(ErrorKind::Unsupported,
-        "unsupported repository format or config; expected Git format 0 (SHA-1) without extensions or includes")
+        "unsupported repository format or config; expected Git format 0 (SHA-1) or format 1 with only refStorage=reftable")
     };
     let config = fs::read_to_string(path)?;
+    let mut section_name = "";
+    let mut version = None;
+    let mut extensions = false;
+    let mut table = false;
     for line in config.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with(['#', ';']) {
@@ -160,7 +283,14 @@ fn check_format(path: &Path) -> io::Result<String> {
                 return Err(unsupported());
             }
             let name = section.trim().split(['.', ' ', '\t']).next().unwrap();
-            if ["extensions", "include", "includeif"]
+            section_name = section.trim();
+            if name.eq_ignore_ascii_case("extensions") {
+                if !section_name.eq_ignore_ascii_case("extensions") {
+                    return Err(unsupported());
+                }
+                extensions = true;
+            }
+            if ["include", "includeif"]
                 .iter()
                 .any(|s| name.eq_ignore_ascii_case(s))
             {
@@ -173,14 +303,33 @@ fn check_format(path: &Path) -> io::Result<String> {
         if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
             return Err(unsupported());
         }
-        if key.eq_ignore_ascii_case("repositoryformatversion") {
-            let value = value.split(['#', ';']).next().unwrap().trim();
-            if !matches!(value, "0" | "\"0\"") {
+        let value = value.split(['#', ';']).next().unwrap().trim();
+        if section_name.eq_ignore_ascii_case("extensions") {
+            if table
+                || !key.eq_ignore_ascii_case("refstorage")
+                || !(value.eq_ignore_ascii_case("reftable")
+                    || value.eq_ignore_ascii_case("\"reftable\""))
+            {
                 return Err(unsupported());
             }
+            table = true;
+        } else if key.eq_ignore_ascii_case("repositoryformatversion") {
+            if !section_name.eq_ignore_ascii_case("core") || version.is_some() {
+                return Err(unsupported());
+            }
+            version = Some(match value {
+                "0" | "\"0\"" => 0,
+                "1" | "\"1\"" => 1,
+                _ => return Err(unsupported()),
+            });
         }
     }
-    Ok(config)
+    let format = match (version.unwrap_or(0), extensions, table) {
+        (0, false, false) => RefFormat::Files,
+        (1, true, true) => RefFormat::Reftable,
+        _ => return Err(unsupported()),
+    };
+    Ok((config, format))
 }
 
 /// Some macOS filesystems ignore these Unicode characters when matching names.

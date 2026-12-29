@@ -15,7 +15,9 @@ cogit status
 
 The file reads `ref: refs/heads/main`. Git prints `refs/heads/main`. The name exists in HEAD, but there is no branch file or commit yet. Git calls this an **unborn branch**. An empty `status` means there are no changes to report.
 
-## What gets created
+For a separate new repository, `cogit init --ref-format=reftable` stores names and logs in [immutable tables](internals-reftable.md). Use `cogit symbolic-ref HEAD` instead of reading the placeholder. There is no in-place migration. GC and time-based reflog expiry require files storage.
+
+## What gets created by default
 
 | Path under `.cogit/` | Purpose |
 | --- | --- |
@@ -36,7 +38,7 @@ In the [local labs](internals.md), look for files that appear **after** initiali
 
 Most commands search upward from the current directory for the nearest `.cogit`. An incomplete inner repository is an error: cogit will not silently operate on an outer one. Run `cogit init` only where you want a new repository root.
 
-cogit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. SHA-256, repository configuration extensions, external includes, and continued configuration lines are rejected rather than guessed. Use a single local filesystem that supports hard links and rename.
+cogit checks existing configuration before discovery or repair. It supports Git repository format 0 (including an omitted version) with SHA-1. It also supports version 1 with `extensions.refStorage=reftable`. SHA-256, other extensions, external includes, and continued configuration lines are rejected rather than guessed. Use a single local filesystem that supports hard links and rename.
 
 To inspect this repository with Git, use `git --git-dir=.cogit --work-tree=. <command>` from the practice root. Plain `git` may find a different `.git` in a parent directory.
 

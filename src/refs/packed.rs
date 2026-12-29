@@ -177,6 +177,9 @@ impl Repository {
             return Err(invalid("unknown ref namespace"));
         }
         let prefix = format!("{namespace}/");
+        if self.reftable()? {
+            return reftable::names(self, &prefix);
+        }
         let mut names: BTreeSet<_> = Packed::read(self)?
             .0
             .into_keys()
@@ -217,6 +220,9 @@ impl Repository {
     /// optional peel cache from verified objects rather than trusting hints.
     pub fn pack_refs(&self) -> io::Result<()> {
         let _guard = crate::workspace::guard(self, false)?;
+        if self.reftable()? {
+            return reftable::Writer::acquire(self)?.compact();
+        }
         let _head_lock = RefLock::acquire(self, "HEAD")?;
         let head = self.resolve_ref("HEAD")?;
         let _packed_lock = RefLock::acquire_path(self, PATH)?;

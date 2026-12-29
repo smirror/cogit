@@ -872,7 +872,7 @@ mod tests {
             intent.id = repo.objects().write_blob(&Blob::new(Vec::new())).unwrap();
             intent.intent = true;
             {
-                let refs = LockedHead::acquire(&repo, &head, None).unwrap();
+                let mut refs = LockedHead::acquire(&repo, &head, None).unwrap();
                 refs.back_up_tip(&repo, &head).unwrap();
                 p.persist(&repo).unwrap();
                 IndexLock::acquire(&repo)
