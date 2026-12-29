@@ -81,6 +81,14 @@ impl Repository {
         }
     }
 
+    pub(crate) fn isolated_object_config(&self) -> String {
+        Format {
+            hash: self.hash_kind(),
+            refs: RefFormat::Files,
+        }
+        .config()
+    }
+
     pub fn hash_kind(&self) -> HashKind {
         self.format.hash
     }

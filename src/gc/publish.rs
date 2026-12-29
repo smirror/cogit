@@ -4,10 +4,10 @@ use super::inventory::{bytes, changed, inventory};
 use super::{
     guard, invalid, pack, BTreeSet, File, FlockOperation, Inventory, ObjectId, Repository,
 };
+use crate::staging_dir::Staging;
 use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
-use tempfile::TempDir;
 
 #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 fn exchange(live: &File, private: &File) -> io::Result<()> {
@@ -25,7 +25,7 @@ fn exchange(_: &File, _: &File) -> io::Result<()> {
 }
 
 pub(super) struct Staged {
-    temp: TempDir,
+    temp: Staging,
     repo: Repository,
     sealed: Inventory,
     _objects: File,
@@ -37,15 +37,15 @@ impl Staged {
         before: &Inventory,
         keep: &BTreeSet<ObjectId>,
     ) -> io::Result<Self> {
-        let temp = tempfile::Builder::new()
-            .prefix("gc-")
-            .tempdir_in(live.git_dir())?;
+        let temp = Staging::new(live.git_dir(), "gc-")?;
         // An isolated view lets the normal pack reader verify the new pair
         // without fallback to any old copy. No source files are hard-linked.
         let dir = temp.path().join(".cogit");
+        // The isolated reader needs the object format, never live refs or
+        // their backend declaration. No reftable files enter the exchange.
         fs::create_dir_all(dir.join("refs"))?;
         fs::write(dir.join("HEAD"), b"ref: refs/heads/main\n")?;
-        fs::write(dir.join("config"), live.config_text()?)?;
+        fs::write(dir.join("config"), live.isolated_object_config())?;
         for (name, stamp) in before {
             if !objects(name) {
                 continue;
@@ -124,13 +124,30 @@ impl Staged {
         workspace: &File,
         before: &Inventory,
     ) -> io::Result<Retired> {
+        self.temp.check()?;
         let private = File::open(self.repo.git_dir())?;
-        if inventory(&self.repo, None)? != self.sealed
-            || inventory(live, Some(self.temp.path()))? != *before
-        {
+        if inventory(&self.repo, None)? != self.sealed {
             return Err(changed());
         }
-        exchange(workspace, &private)?;
+        let verify = |owned: Option<&std::path::Path>| {
+            let now = super::inventory::inventory_except(live, |p| {
+                p == self.temp.path() || Some(p) == owned
+            })?;
+            if now != *before {
+                return Err(changed());
+            }
+            self.temp.check()
+        };
+        if live.reftable()? {
+            crate::refs::reftable::with_manifest_lock(
+                live,
+                |lock| verify(Some(lock)),
+                || exchange(workspace, &private),
+            )?;
+        } else {
+            verify(None)?;
+            exchange(workspace, &private)?;
+        }
         // No recursive TempDir cleanup beyond this point. On *any* error
         // preserve the detached original; an unknown gc-* blocks the next GC.
         let path = self.temp.keep();
@@ -196,6 +213,21 @@ impl Retired {
 mod tests {
     use super::*;
     use crate::object::blob::Blob;
+
+    #[test]
+    fn displaced_gc_directory_does_not_remove_the_replacement() {
+        let work = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(work.path()).unwrap();
+        let workspace = crate::workspace::guard(&repo, false).unwrap();
+        let before = inventory(&repo, None).unwrap();
+        let staged = Staged::prepare(&repo, &before, &BTreeSet::new()).unwrap();
+        let path = staged.temp.path().to_owned();
+        fs::rename(&path, work.path().join("moved")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("foreign"), b"keep").unwrap();
+        assert!(staged.publish(&repo, &workspace, &before).is_err());
+        assert_eq!(fs::read(path.join("foreign")).unwrap(), b"keep");
+    }
 
     #[test]
     fn late_native_root_or_lock_prevents_exchange() {

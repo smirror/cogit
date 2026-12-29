@@ -165,6 +165,11 @@ pub(super) fn inventory_except(
     skip: impl Fn(&Path) -> bool,
 ) -> io::Result<Inventory> {
     let mut files = Inventory::new();
+    let tables = if repo.reftable()? {
+        Some(crate::refs::reftable::manifest(repo)?)
+    } else {
+        None
+    };
     let mut pending = vec![repo.git_dir().to_owned()];
     while let Some(dir) = pending.pop() {
         if !fs::symlink_metadata(&dir)?.is_dir() {
@@ -181,7 +186,20 @@ pub(super) fn inventory_except(
                 .to_str()
                 .ok_or_else(|| invalid("non-UTF8 GC input"))?;
             let meta = fs::symlink_metadata(&path)?;
-            if !supported(name, meta.is_dir(), repo.hash_kind().hex_len()) {
+            let allowed = match (tables.as_ref(), name) {
+                (Some(_), "reftable") => meta.is_dir(),
+                (Some(_), "reftable/tables.list" | "refs/heads") => meta.is_file(),
+                (Some(names), path) if path.starts_with("reftable/") => {
+                    meta.is_file() && names.contains(&path["reftable/".len()..])
+                }
+                (Some(_), path)
+                    if path == "packed-refs" || path == "logs" || path.starts_with("refs/") =>
+                {
+                    false
+                }
+                _ => supported(name, meta.is_dir(), repo.hash_kind().hex_len()),
+            };
+            if !allowed {
                 return Err(invalid(format!(
                     "busy or unsupported repository state: {name:?}"
                 )));
@@ -193,6 +211,14 @@ pub(super) fn inventory_except(
             if meta.is_dir() {
                 pending.push(path);
             }
+        }
+    }
+    if let Some(names) = tables {
+        if names
+            .iter()
+            .any(|name| !files.contains_key(&format!("reftable/{name}")))
+        {
+            return Err(changed());
         }
     }
     Ok(files)

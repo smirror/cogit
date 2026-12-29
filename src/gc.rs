@@ -112,12 +112,6 @@ pub(crate) struct Maintenance {
 
 impl Maintenance {
     pub(crate) fn inspect(repo: &Repository) -> io::Result<Self> {
-        if repo.reftable()? {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "GC and reflog expiry require files reference storage",
-            ));
-        }
         let objects = guard(repo, FlockOperation::NonBlockingLockExclusive)?;
         let workspace = crate::workspace::guard(repo, false)?;
         let before = inventory(repo, None)?;

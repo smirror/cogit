@@ -10,5 +10,6 @@ pub mod refs;
 pub mod repository;
 pub mod snapshot;
 pub mod stage;
+mod staging_dir;
 pub mod work;
 pub mod workspace;

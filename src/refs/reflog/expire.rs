@@ -59,6 +59,11 @@ impl Repository {
         apply: bool,
     ) -> io::Result<String> {
         use std::fmt::Write;
+        if self.reftable()? {
+            return Err(invalid(
+                "time-based expiry requires files reference storage",
+            ));
+        }
         let inspection = Maintenance::inspect(self)?;
         let name = branch_log(self, spec)?;
         let tip = self.resolve_ref(&name)?;

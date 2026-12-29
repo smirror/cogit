@@ -97,12 +97,24 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
     } else if !head.target().starts_with("refs/heads/") {
         return Err(bad());
     }
-    for name in repo.ref_names("refs")? {
-        reference(
-            &mut roots,
-            &name,
-            repo.resolve_ref(&name)?.id.ok_or_else(bad)?,
-        )?;
+    if repo.reftable()? {
+        crate::refs::reftable::visit_roots(repo, |name, id, log| {
+            if log {
+                let commit = name == "HEAD" || name.starts_with("refs/heads/");
+                roots.insert((id, commit.then_some("commit")));
+                Ok(())
+            } else {
+                reference(&mut roots, name, id)
+            }
+        })?;
+    } else {
+        for name in repo.ref_names("refs")? {
+            reference(
+                &mut roots,
+                &name,
+                repo.resolve_ref(&name)?.id.ok_or_else(bad)?,
+            )?;
+        }
     }
     if files.contains_key("packed-refs") {
         packed(repo, &mut roots)?;
