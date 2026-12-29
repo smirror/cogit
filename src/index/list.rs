@@ -90,27 +90,30 @@ fn debug(out: &mut Vec<u8>, r: &Record) -> io::Result<()> {
 // Merge recovery fingerprints depend on this exact logical representation,
 // independent of compression, stat data and command-line presentation flags.
 pub fn list_stages(entries: &Stages, stage: bool, nul: bool) -> io::Result<Vec<u8>> {
-    let options = ListFiles {
-        stage,
-        nul,
-        ..Default::default()
-    };
-    let mut out = Vec::new();
-    for ((path, n), file) in entries {
-        options.entry(&mut out, path, *n, *file)?;
-    }
-    Ok(out)
+    let rows = entries.iter().map(|((p, n), f)| (p.as_slice(), *n, *f));
+    list(rows, stage, nul)
 }
 
 pub fn listing(entries: &Snapshot, stage: bool, nul: bool) -> io::Result<Vec<u8>> {
+    let rows = entries.iter().map(|(p, f)| (p.as_slice(), 0, *f));
+    list(rows, stage, nul)
+}
+
+fn list<'a>(
+    rows: impl Iterator<Item = (&'a [u8], u8, Tracked)>,
+    stage: bool,
+    nul: bool,
+) -> io::Result<Vec<u8>> {
     let options = ListFiles {
         stage,
         nul,
         ..Default::default()
     };
     let mut out = Vec::new();
-    for (path, file) in entries {
-        options.entry(&mut out, path, 0, *file)?;
+    let mut hash = None;
+    for (path, n, file) in rows {
+        hash.get_or_insert(file.id.kind()).check(file.id)?;
+        options.entry(&mut out, path, n, file)?;
     }
     Ok(out)
 }

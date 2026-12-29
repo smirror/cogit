@@ -83,7 +83,7 @@ pub fn refresh(repo: &Repository) -> io::Result<()> {
     // Git may record a filtered (e.g. CRLF-normalized) blob against the
     // worktree stat tuple. Only our own raw-byte refresh proves equality.
     let mut receipt = tempfile::NamedTempFile::new_in(repo.git_dir())?;
-    receipt.write_all(&bytes[bytes.len() - 20..])?;
+    receipt.write_all(&bytes[bytes.len() - repo.hash_kind().len()..])?;
     receipt.as_file().sync_all()?;
     receipt.persist(repo.git_dir().join(RECEIPT))?;
     lock.commit(state.checksum, &bytes)
@@ -93,7 +93,8 @@ const RECEIPT: &str = "index-stat.checksum";
 
 fn refreshed(repo: &Repository, state: &Loaded) -> bool {
     let path = repo.git_dir().join(RECEIPT);
-    fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 20)
+    fs::symlink_metadata(&path)
+        .is_ok_and(|m| m.is_file() && m.len() == repo.hash_kind().len() as u64)
         && state
             .checksum
             .is_some_and(|id| fs::read(path).is_ok_and(|bytes| bytes == id.as_bytes()))
@@ -163,12 +164,12 @@ fn integer(input: &[u8]) -> Option<usize> {
     std::str::from_utf8(input).ok()?.parse().ok()
 }
 impl Node {
-    fn decode(data: Option<&[u8]>) -> Option<Self> {
+    fn decode(hash: HashKind, data: Option<&[u8]>) -> Option<Self> {
         let mut rest = data?;
-        let (name, root) = Self::parse(&mut rest, 0)?;
+        let (name, root) = Self::parse(hash, &mut rest, 0)?;
         (name.is_empty() && rest.is_empty()).then_some(root)
     }
-    fn parse(input: &mut &[u8], depth: usize) -> Option<(Vec<u8>, Self)> {
+    fn parse(hash: HashKind, input: &mut &[u8], depth: usize) -> Option<(Vec<u8>, Self)> {
         if depth >= crate::snapshot::MAX_DEPTH {
             return None;
         }
@@ -180,12 +181,13 @@ impl Node {
         let n = integer(field(input, b'\n')?)?;
         let mut node = Self::default();
         if count != b"-1" {
-            let id = ObjectId::from_bytes(input.get(..20)?.try_into().ok()?);
-            *input = &input[20..];
+            let (raw, rest) = input.split_at_checked(hash.len())?;
+            let id = hash.from_slice(raw).ok()?;
+            *input = rest;
             node.valid = Some((integer(count)?, id));
         }
         for _ in 0..n {
-            let (key, child) = Self::parse(input, depth + 1)?;
+            let (key, child) = Self::parse(hash, input, depth + 1)?;
             if node.children.insert(key, child).is_some() {
                 return None;
             }
@@ -222,8 +224,13 @@ impl Node {
     }
 }
 
-pub(super) fn invalidate(data: Option<&[u8]>, old: &Snapshot, new: &Snapshot) -> Option<Vec<u8>> {
-    let mut tree = Node::decode(data)?;
+pub(super) fn invalidate(
+    hash: HashKind,
+    data: Option<&[u8]>,
+    old: &Snapshot,
+    new: &Snapshot,
+) -> Option<Vec<u8>> {
+    let mut tree = Node::decode(hash, data)?;
     for path in old.keys().chain(new.keys()) {
         if old.get(path) != new.get(path) {
             tree.dirty(path);
@@ -298,7 +305,7 @@ pub fn write_tree(repo: &Repository) -> io::Result<(ObjectId, TreeStats)> {
     if state.records.iter().any(|r| r.stage != 0) {
         return Err(invalid("unmerged index"));
     }
-    let mut tree = Node::decode(state.tree.as_deref()).unwrap_or_default();
+    let mut tree = Node::decode(repo.hash_kind(), state.tree.as_deref()).unwrap_or_default();
     let mut stats = TreeStats::default();
     let count = state.records.len();
     state.records.retain(|r| !r.file.intent);

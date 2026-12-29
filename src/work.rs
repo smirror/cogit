@@ -108,7 +108,7 @@ fn parent<'a>(repo: &Repository, path: &'a [u8], create: bool) -> io::Result<(Fi
     Ok((dir, name))
 }
 
-fn read_at(dir: &File, name: &[u8]) -> io::Result<(Tracked, Blob)> {
+fn read_at(repo: &Repository, dir: &File, name: &[u8]) -> io::Result<(Tracked, Blob)> {
     let file = File::from(at::openat(dir, name, READ, at::Mode::empty())?);
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -129,7 +129,7 @@ fn read_at(dir: &File, name: &[u8]) -> io::Result<(Tracked, Blob)> {
         Tracked {
             mode,
             intent: false,
-            id: blob.object_id(),
+            id: blob.object_id_for(repo.hash_kind()),
         },
         blob,
     ))
@@ -171,7 +171,7 @@ pub(crate) fn metadata(repo: &Repository, path: &[u8]) -> io::Result<std::fs::Me
 pub fn file(repo: &Repository, path: &[u8]) -> io::Result<Option<(Tracked, Blob)>> {
     let read = || {
         let (dir, name) = parent(repo, path, false)?;
-        read_at(&dir, name)
+        read_at(repo, &dir, name)
     };
     match read() {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -220,7 +220,7 @@ pub fn remove(repo: &Repository, path: &[u8], expected: Tracked) -> io::Result<(
     let private = File::open(repo.git_dir())?;
     let slot = CAPTURE.as_bytes();
     move_exclusive(&dir, name, &private, slot)?;
-    if !matches!(read_at(&private,slot),Ok((file,_)) if file==expected) {
+    if !matches!(read_at(repo,&private,slot),Ok((file,_)) if file==expected) {
         move_exclusive(&private, slot, &dir, name).map_err(|_| {
             invalid("preserve .cogit/worktree-capture and the new working file before recovery")
         })?;

@@ -1,7 +1,7 @@
 //! A closed list, not a search for files that happen to look like object IDs.
 use super::{invalid, Repository};
 use rustix::fs::{open, Mode, OFlags};
-use sha1::{Digest, Sha1};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
@@ -18,7 +18,8 @@ pub(super) struct Stamp {
     ino: u64,
     mode: u32,
     changed: (i64, i64),
-    hash: [u8; 20],
+    // A private, transient comparison stamp, not an on-disk object ID.
+    hash: [u8; 32],
 }
 
 fn hex(name: &str, n: usize) -> bool {
@@ -28,7 +29,7 @@ fn hex(name: &str, n: usize) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn supported(path: &str, dir: bool) -> bool {
+fn supported(path: &str, dir: bool, width: usize) -> bool {
     if path.ends_with(".lock") {
         return false;
     }
@@ -49,19 +50,19 @@ fn supported(path: &str, dir: bool) -> bool {
         ) || path.strip_prefix("objects/").is_some_and(|s| hex(s, 2));
     }
     if let Some(name) = path.strip_prefix("objects/info/commit-graphs/") {
-        return name == "commit-graph-chain" || layer_id(path).is_some();
+        return name == "commit-graph-chain" || layer_id(path, width).is_some();
     }
     if path == "objects/pack/multi-pack-index" {
         return true;
     }
     if let Some(rest) = path.strip_prefix("objects/pack/pack-") {
-        return matches!(rest.split_once('.'), Some((id, "idx" | "pack")) if hex(id, 40));
+        return matches!(rest.split_once('.'), Some((id, "idx" | "pack")) if hex(id, width));
     }
     if let Some((a, b)) = path
         .strip_prefix("objects/")
         .and_then(|s| s.split_once('/'))
     {
-        return path == "objects/info/commit-graph" || (hex(a, 2) && hex(b, 38));
+        return path == "objects/info/commit-graph" || (hex(a, 2) && hex(b, width - 2));
     }
     matches!(
         path,
@@ -76,14 +77,14 @@ fn supported(path: &str, dir: bool) -> bool {
             | "index-stat.checksum"
     ) || ["operation-", "sharedindex."]
         .iter()
-        .any(|p| path.strip_prefix(p).is_some_and(|s| hex(s, 40)))
+        .any(|p| path.strip_prefix(p).is_some_and(|s| hex(s, width)))
 }
 
-pub(super) fn layer_id(path: &str) -> Option<&str> {
+pub(super) fn layer_id(path: &str, width: usize) -> Option<&str> {
     let id = path
         .strip_prefix("objects/info/commit-graphs/graph-")?
         .strip_suffix(".graph")?;
-    hex(id, 40).then_some(id)
+    hex(id, width).then_some(id)
 }
 
 pub(super) fn changed() -> io::Error {
@@ -110,7 +111,7 @@ impl Stamp {
         Ok(file)
     }
 
-    fn read(path: &Path, name: &str, meta: &Metadata) -> io::Result<Self> {
+    fn read(path: &Path, name: &str, meta: &Metadata, width: usize) -> io::Result<Self> {
         let mut stamp = Self {
             directory: meta.is_dir(),
             size: if meta.is_dir() { 0 } else { meta.len() },
@@ -118,7 +119,7 @@ impl Stamp {
             ino: meta.ino(),
             mode: meta.mode(),
             changed: (0, 0),
-            hash: [0; 20],
+            hash: [0; 32],
         };
         if !stamp.directory {
             if !meta.is_file() || meta.nlink() != 1 || meta.len() > 256 * 1024 * 1024 {
@@ -130,13 +131,13 @@ impl Stamp {
             stamp.changed = (meta.ctime(), meta.ctime_nsec());
             let file = stamp.open(path)?;
             if name.starts_with("objects/pack/") && name.ends_with(".pack") {
-                let mut trailer = [0; 20];
-                file.read_exact_at(&mut trailer, meta.len().saturating_sub(20))?;
+                let mut trailer = vec![0; width];
+                file.read_exact_at(&mut trailer, meta.len().saturating_sub(width as u64))?;
                 if !path.ends_with(format!("pack-{}.pack", hex::encode(trailer))) {
                     return Err(invalid("pack name does not match its checksum"));
                 }
             }
-            let mut hash = Sha1::new();
+            let mut hash = Sha256::new();
             let mut input = (&file).take(meta.len() + 1);
             let mut buf = [0; 32768];
             loop {
@@ -180,12 +181,15 @@ pub(super) fn inventory_except(
                 .to_str()
                 .ok_or_else(|| invalid("non-UTF8 GC input"))?;
             let meta = fs::symlink_metadata(&path)?;
-            if !supported(name, meta.is_dir()) {
+            if !supported(name, meta.is_dir(), repo.hash_kind().hex_len()) {
                 return Err(invalid(format!(
                     "busy or unsupported repository state: {name:?}"
                 )));
             }
-            files.insert(name.to_owned(), Stamp::read(&path, name, &meta)?);
+            files.insert(
+                name.to_owned(),
+                Stamp::read(&path, name, &meta, repo.hash_kind().len())?,
+            );
             if meta.is_dir() {
                 pending.push(path);
             }

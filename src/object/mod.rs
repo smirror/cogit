@@ -7,8 +7,7 @@ pub mod tree;
 
 use blob::Blob;
 use commit::Commit;
-pub use id::ObjectId;
-use sha1::{Digest, Sha1};
+pub use id::{HashKind, ObjectId};
 use std::io;
 use tag::Tag;
 use tree::Tree;
@@ -50,10 +49,28 @@ impl Object {
     }
 
     pub fn object_id(&self) -> ObjectId {
-        digest(&self.as_bytes())
+        HashKind::Sha1.digest(&self.as_bytes())
     }
 
-    fn decode(mut raw: Vec<u8>) -> io::Result<Self> {
+    fn check_format(&self, hash: HashKind) -> io::Result<()> {
+        match self {
+            Self::Blob(_) => (),
+            Self::Tree(tree) => {
+                for entry in tree.entries() {
+                    hash.check(entry.id)?;
+                }
+            }
+            Self::Commit(commit) => {
+                hash.check(commit.tree())?;
+            }
+            Self::Tag(tag) => {
+                hash.check(tag.target())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(mut raw: Vec<u8>, hash: HashKind) -> io::Result<Self> {
         let end = raw
             .iter()
             .position(|&c| c == 0)
@@ -65,13 +82,15 @@ impl Object {
         {
             return Err(invalid("invalid object size or non-canonical header"));
         }
-        match kind {
+        let object = match kind {
             b"blob" => Ok(Self::Blob(Blob::new(raw.split_off(end + 1)))),
-            b"tree" => Tree::decode(&raw[end + 1..]).map(Self::Tree),
+            b"tree" => Tree::decode_for(&raw[end + 1..], hash).map(Self::Tree),
             b"commit" => Commit::decode(&raw[end + 1..]).map(Self::Commit),
             b"tag" => Tag::decode(&raw[end + 1..]).map(Self::Tag),
             _ => Err(invalid("unsupported Git object type")),
-        }
+        }?;
+        object.check_format(hash)?;
+        Ok(object)
     }
 }
 
@@ -79,10 +98,6 @@ fn frame(kind: &str, content: &[u8]) -> Vec<u8> {
     let mut raw = format!("{kind} {}\0", content.len()).into_bytes();
     raw.extend_from_slice(content);
     raw
-}
-
-fn digest(raw: &[u8]) -> ObjectId {
-    ObjectId::from_bytes(Sha1::digest(raw).into())
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {

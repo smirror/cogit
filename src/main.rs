@@ -65,6 +65,9 @@ enum Command {
         /// Select storage for a new repository (default: files). Never migrate.
         #[arg(long, value_enum)]
         ref_format: Option<cogit::repository::RefFormat>,
+        /// Choose the hash for a new repository (default: sha1). Never convert.
+        #[arg(long, value_enum)]
+        object_format: Option<cogit::object::HashKind>,
     },
     /// Read or set your identity here or with --global.
     #[command(
@@ -454,7 +457,7 @@ enum MultiPackAction {
 struct CatFileArgs {
     #[command(flatten)]
     mode: CatFileModeArgs,
-    /// Full SHA-1 object ID, HEAD, local branch or full ref.
+    /// Full repository object ID, HEAD, local branch or full ref.
     revision: String,
 }
 
@@ -486,9 +489,10 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         _ => Some(cogit::gc::shared_guard(&Repository::discover(".")?)?),
     };
     match command {
-        Command::Init { ref_format } => {
-            Ok(format!("{}\n", cmd::init::init(ref_format)?).into_bytes())
-        }
+        Command::Init {
+            ref_format,
+            object_format,
+        } => Ok(format!("{}\n", cmd::init::init(ref_format, object_format)?).into_bytes()),
         Command::Config(args) => cmd::config::run(args),
         Command::Completions { shell } => {
             let mut out = Vec::new();
@@ -797,8 +801,12 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             delete,
             no_deref,
         } => {
-            let expected = old.filter(|id| id.as_bytes() != &[0; 20]);
             let repo = Repository::discover(".")?;
+            repo.hash_kind().check(new)?;
+            let expected = old
+                .map(|id| repo.hash_kind().check(id))
+                .transpose()?
+                .filter(|id| !id.is_zero());
             let _guard = cogit::workspace::guard(&repo, false)?;
             if delete {
                 repo.delete_ref(&name, new)?;

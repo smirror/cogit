@@ -52,28 +52,55 @@ fn write(repo: &Repository, name: &str, data: &[u8], replace: bool) -> io::Resul
 }
 
 impl Cursor {
+    fn check_format(&self, hash: HashKind) -> io::Result<()> {
+        for id in self.undo.iter().chain(&self.redo).chain(&self.shelf) {
+            hash.parse(id)?;
+        }
+        Ok(())
+    }
+
     fn load(repo: &Repository) -> io::Result<Self> {
         let bytes = match read(repo, "operations") {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             other => other?,
         };
-        let (raw, sum) = bytes.split_at(bytes.len().saturating_sub(20));
-        if &Sha1::digest(raw)[..] != sum {
+        let (raw, sum) = bytes.split_at(bytes.len().saturating_sub(repo.hash_kind().len()));
+        if repo.hash_kind().digest(raw).as_bytes() != sum {
             return Err(invalid(
                 "invalid operation history checksum; preserve .cogit/operations",
             ));
         }
-        Ok(serde_json::from_slice(raw)?)
+        let cursor: Self = serde_json::from_slice(raw)?;
+        cursor.check_format(repo.hash_kind())?;
+        Ok(cursor)
     }
 
     fn publish(&self, repo: &Repository) -> io::Result<()> {
         let mut data = serde_json::to_vec(self)?;
-        data.extend(Sha1::digest(&data));
+        data.extend(repo.hash_kind().digest(&data).as_bytes());
         write(repo, "operations", &data, true)
     }
 }
 
 impl Details {
+    pub(super) fn check_format(&self, hash: HashKind) -> io::Result<()> {
+        for value in self.before.values().chain(self.after.values()).flatten() {
+            if let Some(name) = value.strip_prefix("ref: ") {
+                crate::refs::validate(name)?;
+            } else {
+                hash.parse(value)?;
+            }
+        }
+        if let Some((before, after)) = &self.transition {
+            before.check_format(hash)?;
+            after.check_format(hash)?;
+        }
+        if let Some(id) = &self.consumes {
+            hash.parse(id)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn movement(action: &str, head: &ResolvedRef, movement: &Movement<'_>) -> Self {
         let mut before = head.values();
         if let Movement::Switch(other) | Movement::Advance(_, other) = movement {
@@ -193,8 +220,8 @@ impl Journal {
     pub(super) fn record(&mut self, repo: &Repository) -> io::Result<()> {
         let before = Cursor::load(repo)?;
         let mut after = before.clone();
-        let bytes = self.encode()?;
-        let id = hex::encode(Sha1::digest(&bytes));
+        let bytes = self.encode(repo.hash_kind())?;
+        let id = repo.hash_kind().digest(&bytes).to_string();
         let name = format!("operation-{id}");
         match write(repo, &name, &bytes, false) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists && read(repo, &name)? == bytes => (),
@@ -208,15 +235,16 @@ impl Journal {
     }
 
     fn entry(repo: &Repository, id: &str) -> io::Result<Self> {
-        let id = id
-            .parse::<ObjectId>()
+        let id = repo
+            .hash_kind()
+            .parse(id)
             .map_err(|_| invalid("invalid operation ID"))?;
         let bytes = read(repo, &format!("operation-{id}"))
             .map_err(|e| invalid(format!("cannot read local operation {id}: {e}")))?;
-        if hex::encode(Sha1::digest(&bytes)) != id.to_string() {
+        if repo.hash_kind().digest(&bytes) != id {
             return Err(invalid("corrupt local operation"));
         }
-        let plan = Self::decode(&bytes)?;
+        let plan = Self::decode(&bytes, repo.hash_kind())?;
         if plan.operation()?.transition.is_some() {
             return Err(invalid("unexpected operation cursor"));
         }
@@ -449,7 +477,11 @@ fn interrupted_switch_checks_files_before_finishing_the_cursor() {
         .verify_published(&repo, &replayed)
         .is_err());
     replayed.op.as_mut().unwrap().replaying = true;
-    let decoded = Journal::decode(&replayed.encode().unwrap()).unwrap();
+    let decoded = Journal::decode(
+        &replayed.encode(repo.hash_kind()).unwrap(),
+        repo.hash_kind(),
+    )
+    .unwrap();
     decoded
         .operation()
         .unwrap()

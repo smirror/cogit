@@ -1,4 +1,4 @@
-use super::{digest, frame, ObjectId};
+use super::{frame, HashKind, ObjectId};
 
 /// A Git blob stores uninterpreted bytes; its size is always measured in bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -24,6 +24,10 @@ impl Blob {
     }
 
     pub fn object_id(&self) -> ObjectId {
-        digest(&self.as_bytes())
+        self.object_id_for(HashKind::Sha1)
+    }
+
+    pub fn object_id_for(&self, hash: HashKind) -> ObjectId {
+        hash.digest(&self.as_bytes())
     }
 }

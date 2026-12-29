@@ -118,7 +118,7 @@ pub(super) fn expand(
             expanded.files.push(r);
             continue;
         }
-        if !r.skip || r.stage != 0 || r.file.intent || r.file.id.as_bytes() == &[0; 20] {
+        if !r.skip || r.stage != 0 || r.file.intent || r.file.id.is_zero() {
             return Err(invalid("invalid sparse directory flags, stage or ID"));
         }
         validate_path(
@@ -212,7 +212,7 @@ fn repeated_tree_checks_depth_at_each_prefix_and_keeps_raw_names() {
             skipped(b"a/", Mode::Directory, tree),
             skipped(&b"z/".repeat(depth), Mode::Directory, tree),
         ];
-        let bytes = encode_records(&records, &[(b"sdir", &[])], 4).unwrap();
+        let bytes = encode_records(repo.hash_kind(), &records, &[(b"sdir", &[])], 4).unwrap();
         Loaded::from_bytes(&repo, &bytes, None, false)
     };
     let state = load(MAX_DEPTH - 2).unwrap();
@@ -228,7 +228,7 @@ fn repeated_tree_checks_depth_at_each_prefix_and_keeps_raw_names() {
 fn marker_only_is_a_layout_not_a_standalone_snapshot_or_split_base() {
     let dir = tempfile::tempdir().unwrap();
     let (repo, _) = Repository::init(dir.path()).unwrap();
-    let bytes = encode_records(&[], &[(b"sdir", &[])], 2).unwrap();
+    let bytes = encode_records(repo.hash_kind(), &[], &[(b"sdir", &[])], 2).unwrap();
     let state = Loaded::from_bytes(&repo, &bytes, None, false).unwrap();
     assert_eq!(state.serialise(&repo).unwrap(), bytes);
     assert!(decode(&bytes).is_err());

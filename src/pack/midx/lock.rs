@@ -1,6 +1,8 @@
 //! Git's sibling lock and atomic rename. Keep the directory pinned, and do
 //! not clean up someone else's lock after a concurrent replacement.
-use super::{changed, format, invalid, read_file, require_directory, Sources, Stamp, NAME};
+use super::{
+    changed, format, invalid, read_file, require_directory, HashKind, Sources, Stamp, NAME,
+};
 use rustix::fs::{open, openat, renameat, statat, unlinkat, AtFlags, Mode, OFlags};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -21,6 +23,7 @@ fn target(dir: &Path) -> io::Result<Option<Stamp>> {
 }
 
 pub(in crate::pack) struct Lock {
+    kind: HashKind,
     dir: File,
     file: File,
     previous: Option<Stamp>,
@@ -28,7 +31,7 @@ pub(in crate::pack) struct Lock {
 }
 
 impl Lock {
-    pub(in crate::pack) fn acquire(root: &Path) -> io::Result<Self> {
+    pub(in crate::pack) fn acquire(root: &Path, kind: HashKind) -> io::Result<Self> {
         require_directory(root)?;
         let path = root.join("pack");
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -37,6 +40,7 @@ impl Lock {
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let file = File::from(openat(&dir, LOCK, flags, Mode::from_raw_mode(0o666))?);
         let mut lock = Self {
+            kind,
             dir,
             file,
             previous: None,
@@ -52,7 +56,9 @@ impl Lock {
             if file.metadata()?.len() >= 8 {
                 use std::os::unix::fs::FileExt;
                 file.read_exact_at(&mut header, 0)?;
-                if &header[..4] == b"MIDX" && (header[4..6] != [1, 1] || header[7] != 0) {
+                if &header[..4] == b"MIDX"
+                    && (header[4..6] != [1, kind.version()] || header[7] != 0)
+                {
                     return Err(invalid("refusing to replace unsupported multi-pack-index"));
                 }
             }
@@ -67,7 +73,10 @@ impl Lock {
         if self.previous.is_none() {
             return Ok(false);
         }
-        format::decode(&read_file(&root.join("pack").join(NAME), format::LIMIT)?)?;
+        format::decode(
+            &read_file(&root.join("pack").join(NAME), format::limit(self.kind))?,
+            self.kind,
+        )?;
         Ok(true)
     }
 
@@ -81,7 +90,7 @@ impl Lock {
         let sources = Sources::capture(root)?;
         let names = sources.names()?;
         let mut rows = BTreeMap::new();
-        sources.scan(|id, location| {
+        sources.scan(self.kind, |id, location| {
             // First in lexical pack order, independent of readdir and mtime.
             rows.entry(id).or_insert(location);
             Ok(())
@@ -89,7 +98,7 @@ impl Lock {
         if rows.is_empty() {
             return Err(invalid("no packed objects to index"));
         }
-        let bytes = format::encode(&names, &rows);
+        let bytes = format::encode(&names, &rows, self.kind);
         self.file.write_all(&bytes)?;
         self.file.sync_all()?;
         self.publish(root, &sources, &bytes)?;
@@ -164,7 +173,7 @@ mod tests {
         let dir = root.join("pack");
         let original = fs::read(dir.join(NAME)).unwrap();
         for name in [format!("pack-{hash}.idx"), NAME.to_owned(), LOCK.to_owned()] {
-            let mut lock = Lock::acquire(&root).unwrap();
+            let mut lock = Lock::acquire(&root, repo.hash_kind()).unwrap();
             let sources = Sources::capture(&root).unwrap();
             lock.file.write_all(&original).unwrap();
             let path = dir.join(&name);

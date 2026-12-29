@@ -96,7 +96,7 @@ pub fn unsave() -> io::Result<Vec<u8>> {
     // file must not become tracked again just because the parent contains it.
     let mut next = ws.index.clone();
     let empty = Blob::new(Vec::new());
-    let empty_id = empty.object_id();
+    let empty_id = empty.object_id_for(repo.hash_kind());
     for (path, entry) in &mut next {
         if let Some(previous) = base.get(path) {
             *entry = *previous;

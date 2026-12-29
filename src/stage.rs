@@ -43,7 +43,7 @@ pub fn track(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     let paths = work::paths(repo)?;
     let ignore = work::Ignore::load(repo)?;
     let empty = Blob::new(Vec::new());
-    let empty_id = empty.object_id();
+    let empty_id = empty.object_id_for(repo.hash_kind());
     let mut next = old.clone();
     for prefix in selection(repo, inputs)? {
         let mut found = false;

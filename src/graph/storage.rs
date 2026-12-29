@@ -1,6 +1,7 @@
 //! A chain is one small mutable manifest and immutable, content-addressed
 //! layers. Never rewrite or expire a layer a concurrent reader might be using.
-use super::{format, invalid, CommitGraph, ObjectId, Repository};
+use super::{format, invalid, CommitGraph, Repository};
+use crate::object::{HashKind, ObjectId};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use std::fs::File;
@@ -49,17 +50,18 @@ fn read(dir: &File, name: &str, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn manifest(bytes: &[u8]) -> io::Result<Vec<ObjectId>> {
-    let (lines, rest) = bytes.as_chunks::<41>();
+fn manifest(hash: HashKind, bytes: &[u8]) -> io::Result<Vec<ObjectId>> {
+    let width = hash.hex_len();
+    let lines = bytes.chunks_exact(width + 1);
     let bad = || invalid("invalid commit-graph chain");
-    if lines.is_empty() || !rest.is_empty() || lines.len() > MAX_LAYERS {
+    if bytes.is_empty() || !lines.remainder().is_empty() || lines.len() > MAX_LAYERS {
         return Err(bad());
     }
     let mut ids = Vec::new();
     for line in lines {
-        let text = std::str::from_utf8(&line[..40]).map_err(|_| bad())?;
-        let id: ObjectId = text.parse().map_err(|_| bad())?;
-        if line[40] != b'\n' || text != id.to_string() || ids.contains(&id) {
+        let text = std::str::from_utf8(&line[..width]).map_err(|_| bad())?;
+        let id = hash.parse(text).map_err(|_| bad())?;
+        if line[width] != b'\n' || text != id.to_string() || ids.contains(&id) {
             return Err(bad());
         }
         ids.push(id);
@@ -69,36 +71,44 @@ fn manifest(bytes: &[u8]) -> io::Result<Vec<ObjectId>> {
 
 #[derive(PartialEq)]
 struct Snapshot {
+    hash: HashKind,
     single: Option<Vec<u8>>,
     chain: Vec<ObjectId>,
 }
 
 impl Snapshot {
-    fn read(info: &File, dir: Option<&File>) -> io::Result<Self> {
+    fn read(hash: HashKind, info: &File, dir: Option<&File>) -> io::Result<Self> {
         let single = optional(read(info, SINGLE, format::LIMIT))?;
+        if let Some(bytes) = &single {
+            format::check_version(hash, bytes)?;
+        }
         let mut chain = Vec::new();
         if let Some(dir) = dir {
-            if let Some(bytes) = optional(read(dir, CHAIN, MAX_LAYERS * 41))? {
+            if let Some(bytes) = optional(read(dir, CHAIN, MAX_LAYERS * (hash.hex_len() + 1)))? {
                 if single.is_some() {
                     return Err(invalid("both single and split commit-graphs present"));
                 }
-                chain = manifest(&bytes)?;
+                chain = manifest(hash, &bytes)?;
             }
         }
-        Ok(Self { single, chain })
+        Ok(Self {
+            hash,
+            single,
+            chain,
+        })
     }
 
     fn load(&self, dir: Option<&File>) -> io::Result<Loaded> {
         let mut data = Loaded::default();
         if let Some(bytes) = &self.single {
-            data.add(bytes)?;
+            data.add(self.hash, bytes)?;
         } else if let Some(dir) = dir {
             for &id in &self.chain {
                 let bytes = read(dir, &layer(id), format::LIMIT - data.size)?;
                 if !bytes.ends_with(id.as_bytes()) {
                     return Err(invalid("misnamed commit-graph layer"));
                 }
-                data.add(&bytes)?;
+                data.add(self.hash, &bytes)?;
             }
         }
         Ok(data)
@@ -121,24 +131,29 @@ impl Loaded {
         Ok(())
     }
 
-    fn add(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn add(&mut self, hash: HashKind, bytes: &[u8]) -> io::Result<()> {
         self.check_capacity(bytes.len())?;
-        format::decode(bytes, &self.hashes, &mut self.positions, &mut self.graph)?;
-        self.hashes.push(trailer(bytes));
+        let id = format::decode(
+            hash,
+            bytes,
+            &self.hashes,
+            &mut self.positions,
+            &mut self.graph,
+        )?;
+        self.hashes.push(id);
         self.size += bytes.len();
         Ok(())
     }
 }
 
-// Only after successful decoding or encoding. The tip digest also commits to
-// the entire ordered BASE list. We check every layer's name and checksum even
-// on receipt hits; foreign graphs must first prove coverage against objects.
-fn trailer(bytes: &[u8]) -> ObjectId {
-    ObjectId::from_bytes(bytes.last_chunk().copied().unwrap())
-}
-
-fn receipt(repo: &Repository) -> io::Result<Option<Vec<u8>>> {
-    optional(read(&File::open(repo.git_dir())?, RECEIPT, 20))
+// The tip digest also commits to the entire ordered BASE list. We check every
+// layer's name and checksum even on receipt hits; foreign graphs must first
+// prove coverage against objects.
+fn receipt(repo: &Repository) -> io::Result<Option<ObjectId>> {
+    let hash = repo.hash_kind();
+    optional(read(&File::open(repo.git_dir())?, RECEIPT, hash.len()))?
+        .map(|bytes| hash.from_slice(&bytes))
+        .transpose()
 }
 
 fn remember(repo: &Repository, id: ObjectId) {
@@ -156,7 +171,7 @@ impl CommitGraph {
     fn load(repo: &Repository, split: bool, verify: bool) -> io::Result<Self> {
         let info = info(repo)?;
         let dir = optional(directory(&info, DIRECTORY))?;
-        let state = Snapshot::read(&info, dir.as_ref())?;
+        let state = Snapshot::read(repo.hash_kind(), &info, dir.as_ref())?;
         if split && state.chain.is_empty() {
             return Err(invalid("no split commit-graph"));
         }
@@ -165,7 +180,7 @@ impl CommitGraph {
             .hashes
             .last()
             .ok_or_else(|| invalid("no commit-graph"))?;
-        if verify || receipt(repo).ok().flatten().as_deref() != Some(id.as_ref()) {
+        if verify || receipt(repo).ok().flatten() != Some(*id) {
             data.graph.check_objects(repo)?;
         }
         Ok(data.graph)
@@ -189,14 +204,14 @@ impl CommitGraph {
     pub(crate) fn verify_gc(repo: &Repository, layers: Vec<ObjectId>) -> io::Result<()> {
         let info = info(repo)?;
         let dir = optional(directory(&info, DIRECTORY))?;
-        let state = Snapshot::read(&info, dir.as_ref())?;
+        let state = Snapshot::read(repo.hash_kind(), &info, dir.as_ref())?;
         let data = state.load(dir.as_ref())?;
         let id = data
             .hashes
             .last()
             .ok_or_else(|| invalid("no commit-graph"))?;
         data.graph.check_objects(repo)?;
-        if receipt(repo)?.is_some_and(|bytes| bytes != id.as_ref()) {
+        if receipt(repo)?.is_some_and(|saved| saved != *id) {
             return Err(invalid("invalid commit-graph receipt"));
         }
         if layers.is_empty() {
@@ -207,10 +222,11 @@ impl CommitGraph {
         let mut retired = Vec::new();
         let mut remaining = format::LIMIT;
         for id in layers {
+            state.hash.check(id)?;
             if !seen.contains(&id) {
                 let bytes = read(&dir, &layer(id), remaining)?;
                 remaining -= bytes.len();
-                let mut chain = format::bases(&bytes)?;
+                let mut chain = format::bases(state.hash, &bytes)?;
                 chain.push(id);
                 retired.push(chain);
             }
@@ -220,6 +236,7 @@ impl CommitGraph {
         for chain in retired {
             if !seen.contains(chain.last().unwrap()) {
                 let copy = Snapshot {
+                    hash: state.hash,
                     single: None,
                     chain,
                 }
@@ -238,22 +255,22 @@ impl CommitGraph {
     pub fn write(repo: &Repository, changed_paths: bool) -> io::Result<usize> {
         let info = info(repo)?;
         let mut lock = Lock::new(&info, SINGLE)?;
-        let before = Snapshot::read(&info, None)?;
+        let before = Snapshot::read(repo.hash_kind(), &info, None)?;
         if optional(directory(&info, DIRECTORY))?.is_some() {
             return Err(invalid(
                 "use --split=replace to rebuild a split commit-graph",
             ));
         }
         let graph = Self::default().build_layer(repo, changed_paths, false)?;
-        let bytes = format::encode(&graph, changed_paths, &[], &[])?;
+        let (id, bytes) = format::encode(before.hash, &graph, changed_paths, &[], &[])?;
         lock.stage(&bytes)?;
         if optional(directory(&info, DIRECTORY))?.is_some()
-            || Snapshot::read(&info, None)? != before
+            || Snapshot::read(repo.hash_kind(), &info, None)? != before
         {
             return Err(changed());
         }
         lock.commit(SINGLE, &bytes)?;
-        remember(repo, trailer(&bytes));
+        remember(repo, id);
         Ok(graph.rows.len())
     }
 
@@ -263,9 +280,10 @@ impl CommitGraph {
         // Exclude both forms of Git writer, including during conversion.
         let single_lock = Lock::new(&info, SINGLE)?;
         let existing = optional(directory(&info, DIRECTORY))?;
-        let before = Snapshot::read(&info, existing.as_ref())?;
+        let before = Snapshot::read(repo.hash_kind(), &info, existing.as_ref())?;
         let mut base = before.load(existing.as_ref())?;
         base.graph.check_objects(repo)?;
+        let single = before.single.as_ref().map(|bytes| (base.hashes[0], bytes));
         if replace {
             base = Loaded::default();
         }
@@ -275,9 +293,15 @@ impl CommitGraph {
         let addition = if new.rows.is_empty() {
             None
         } else {
-            let bytes = format::encode(&new, changed_paths, &base.hashes, &base.positions)?;
+            let (id, bytes) = format::encode(
+                before.hash,
+                &new,
+                changed_paths,
+                &base.hashes,
+                &base.positions,
+            )?;
             base.check_capacity(bytes.len())?;
-            Some(bytes)
+            Some((id, bytes))
         };
         // No directory or layer is created on a build failure. A native Git
         // writer may have finished since the snapshot; check under its lock.
@@ -290,18 +314,18 @@ impl CommitGraph {
             }
         };
         let mut lock = Lock::new(&dir, CHAIN)?;
-        if Snapshot::read(&info, Some(&dir))? != before {
+        if Snapshot::read(repo.hash_kind(), &info, Some(&dir))? != before {
             return Err(changed());
         }
-        if let Some(bytes) = &before.single {
+        if let Some((id, bytes)) = single {
             // Keep a content-addressed copy even on consolidation. Only retire
             // Git's higher-priority single name once the chain is durable.
-            store(&dir, bytes)?;
+            store(&dir, id, bytes)?;
         }
         let mut hashes = base.hashes;
-        if let Some(bytes) = addition {
-            store(&dir, &bytes)?;
-            hashes.push(trailer(&bytes));
+        if let Some((id, bytes)) = addition {
+            store(&dir, id, &bytes)?;
+            hashes.push(id);
         }
         let text: String = hashes.iter().map(|id| format!("{id}\n")).collect();
         lock.stage(text.as_bytes())?;
@@ -311,9 +335,9 @@ impl CommitGraph {
         if hashes != before.chain {
             lock.commit(CHAIN, text.as_bytes())?;
         }
-        if let Some(bytes) = &before.single {
+        if let Some((id, bytes)) = single {
             if read(&info, SINGLE, bytes.len())? != *bytes
-                || read(&dir, &layer(trailer(bytes)), bytes.len())? != *bytes
+                || read(&dir, &layer(id), bytes.len())? != *bytes
                 || read(&dir, CHAIN, text.len())? != text.as_bytes()
                 || !same_file(&info, DIRECTORY, &dir)?
             {
@@ -338,16 +362,20 @@ impl Snapshot {
         let mut remaining = format::LIMIT;
         for &id in hashes {
             let bytes = read(dir, &layer(id), remaining)?;
-            format::check_digest(&bytes, id)?;
+            if format::digest(self.hash, &bytes)? != id {
+                return Err(changed());
+            }
             remaining -= bytes.len();
         }
         if !hashes.starts_with(&self.chain) {
             // Consolidation must not conceal a concurrent edit to an old layer.
             for &id in &self.chain {
-                format::check_digest(&read(dir, &layer(id), format::LIMIT)?, id)?;
+                if format::digest(self.hash, &read(dir, &layer(id), format::LIMIT)?)? != id {
+                    return Err(changed());
+                }
             }
         }
-        if !same_file(info, DIRECTORY, dir)? || Self::read(info, Some(dir))? != *self {
+        if !same_file(info, DIRECTORY, dir)? || Self::read(self.hash, info, Some(dir))? != *self {
             return Err(changed());
         }
         Ok(())
@@ -405,8 +433,8 @@ impl Drop for Lock<'_> {
     }
 }
 
-fn store(dir: &File, bytes: &[u8]) -> io::Result<()> {
-    let name = layer(trailer(bytes));
+fn store(dir: &File, id: ObjectId, bytes: &[u8]) -> io::Result<()> {
+    let name = layer(id);
     let mut lock = Lock::new(dir, &name)?;
     lock.stage(bytes)?;
     lock.check()?;
@@ -435,14 +463,14 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let info = File::open(root.path()).unwrap();
         let graphs = File::open(&dir).unwrap();
-        let bytes = format::encode(&CommitGraph::default(), false, &[], &[]).unwrap();
-        let id = trailer(&bytes);
+        let (id, bytes) =
+            format::encode(HashKind::Sha1, &CommitGraph::default(), false, &[], &[]).unwrap();
         let manifest = dir.join(CHAIN);
         let path = dir.join(layer(id));
         let text = format!("{id}\n");
         fs::write(&manifest, &text).unwrap();
-        store(&graphs, &bytes).unwrap();
-        let before = Snapshot::read(&info, Some(&graphs)).unwrap();
+        store(&graphs, id, &bytes).unwrap();
+        let before = Snapshot::read(HashKind::Sha1, &info, Some(&graphs)).unwrap();
         let check = || before.recheck(&info, &graphs, &[id]);
         check().unwrap();
         let mut lock = Lock::new(&graphs, CHAIN).unwrap();
@@ -474,9 +502,9 @@ mod tests {
         for byte in 0..=u8::MAX {
             text.push_str(&format!("{}\n", ObjectId::from_bytes([byte; 20])));
         }
-        loaded.hashes = manifest(text.as_bytes()).unwrap();
+        loaded.hashes = manifest(HashKind::Sha1, text.as_bytes()).unwrap();
         assert!(loaded.check_capacity(1).is_err());
         text.push_str(&format!("{}\n", ObjectId::from_bytes([1; 20])));
-        assert!(manifest(text.as_bytes()).is_err());
+        assert!(manifest(HashKind::Sha1, text.as_bytes()).is_err());
     }
 }

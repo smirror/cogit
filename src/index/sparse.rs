@@ -19,7 +19,7 @@ impl Plan {
         let mut file = tempfile::NamedTempFile::new_in(repo.git_dir())?;
         let data = serde_json::to_vec(self)?;
         file.write_all(&data)?;
-        file.write_all(&Sha1::digest(&data))?;
+        file.write_all(repo.hash_kind().digest(&data).as_bytes())?;
         file.as_file().sync_all()?;
         file.persist_noclobber(repo.git_dir().join(JOURNAL))?;
         Ok(())
@@ -122,7 +122,7 @@ pub fn set_with_index(
     let bytes = state.serialise(repo)?;
     let plan = Plan {
         before: sum.to_string(),
-        after: hex::encode(&bytes[bytes.len() - 20..]),
+        after: hex::encode(&bytes[bytes.len() - repo.hash_kind().len()..]),
         hidden,
     };
     plan.persist(repo)?;
@@ -153,11 +153,14 @@ pub(crate) fn recover(repo: &Repository) -> io::Result<Option<&'static str>> {
     }
     let _lock = IndexLock::acquire(repo)?;
     let data = fs::read(&path)?;
-    let (payload, sum) = data.split_at(data.len().saturating_sub(20));
-    if &Sha1::digest(payload)[..] != sum {
+    let hash = repo.hash_kind();
+    let (payload, sum) = data.split_at(data.len().saturating_sub(hash.len()));
+    if hash.digest(payload).as_bytes() != sum {
         return Err(invalid("sparse journal checksum mismatch"));
     }
     let plan: Plan = serde_json::from_slice(payload)?;
+    hash.parse(&plan.before)?;
+    hash.parse(&plan.after)?;
     let state = Loaded::load(repo)?;
     let actual = state
         .checksum

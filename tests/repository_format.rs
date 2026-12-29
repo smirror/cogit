@@ -21,7 +21,7 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 }
 
 #[test]
-fn git_sha256_repository_is_rejected_before_any_write() {
+fn git_sha256_repository_rejects_sha1_ids_and_reinitialization_before_any_write() {
     let s = Sandbox::new();
     success(
         s.git_raw()
@@ -32,28 +32,27 @@ fn git_sha256_repository_is_rejected_before_any_write() {
         b"sha256\n"
     );
     fs::write(s.work.join("file"), b"example").unwrap();
+    let id = success(s.cogit().args(["hash-object", "-w", "file"]));
+    assert_eq!(id, success(s.git().args(["hash-object", "file"])));
+    let id = std::str::from_utf8(&id).unwrap().trim();
+    assert_eq!(id.len(), 64);
     let before = snapshot(&s.work);
     let zero = "0".repeat(40);
     let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
     for args in [
-        &["mktree"][..],
-        &["hash-object", "-w", "file"],
+        &["init", "--object-format=sha1"][..],
+        &["update-ref", "refs/tags/wrong", id, &zero],
         &["commit-tree", empty_tree, "-m", "invalid"],
         &["update-ref", "HEAD", empty_tree, &zero],
-        &["rev-parse", "HEAD"],
-        &["log"],
-        &["init"],
+        &["cat-file", "-p", empty_tree],
+        &["rev-parse", empty_tree],
     ] {
         let result = s.cogit().args(args).output().unwrap();
         assert!(
             !result.status.success() && result.stdout.is_empty(),
             "{args:?}: {result:?}"
         );
-        let stderr = String::from_utf8(result.stderr).unwrap();
-        assert!(
-            stderr.contains("unsupported repository format"),
-            "{args:?}: {stderr}"
-        );
+        assert!(!result.stderr.is_empty());
         assert_eq!(snapshot(&s.work), before, "{args:?}");
     }
 }
@@ -69,7 +68,9 @@ fn format_checks_fail_closed_before_repair_and_never_fall_back_to_outer_repo() {
     fs::remove_dir(repo.git_dir().join("refs/tags")).unwrap();
     for unsupported in [
         "[core]\nRepositoryFormatVersion = 2\n",
-        "[CoRe]\nrepositoryformatversion = 1\n[EXTENSIONS]\nobjectFormat = sha256\n",
+        "[CoRe]\nrepositoryformatversion = 1\n[EXTENSIONS]\nobjectFormat = sha256\nobjectformat=sha256\n",
+        "[core]\nrepositoryformatversion=1\n[extensions]\nobjectFormat=sha256\ncompatObjectFormat=sha1\n",
+        "[core]\nrepositoryformatversion=1\n[extensions]\nobjectFormat=other\n",
         "[core]\nrepositoryformatversion = 0\n[extensions]\nobjectFormat = sha256\n",
         "[extensions]\nrefStorage = reftable\n",
         "[core]\nrepositoryformatversion=1\nrepositoryformatversion=0\n",

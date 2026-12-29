@@ -27,7 +27,7 @@ impl Tag {
             _ => return Err(invalid("unknown tag target type")),
         };
         crate::refs::validate(&format!("refs/tags/{name}"))?;
-        if target.as_bytes() == &[0; 20] || message.contains(&0) {
+        if target.is_zero() || message.contains(&0) {
             return Err(invalid("null tag target or NUL in tag message"));
         }
         Ok(Self {

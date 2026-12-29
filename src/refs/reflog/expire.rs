@@ -16,7 +16,7 @@ impl Cutoffs {
         } else if e.seconds < self.unreachable
             && [e.old, e.new]
                 .iter()
-                .any(|id| *id != ZERO && !live.contains(id))
+                .any(|id| !id.is_zero() && !live.contains(id))
         {
             Some("unreachable")
         } else {
@@ -68,7 +68,7 @@ impl Repository {
             ));
         }
         let data = read_log(self, &name)?;
-        let entries = parse(&data)?;
+        let entries = parse(self.hash_kind(), &data)?;
         let cutoffs = Cutoffs { all, unreachable };
         let roots = if unreachable <= all {
             Vec::new()

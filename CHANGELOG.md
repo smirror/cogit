@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 — 2026-12-29
+
+### Choose a native Git object format
+
+- `init --object-format=sha256` creates a SHA-256 repository. SHA-1 remains the default. Both object formats work with files or reftable references.
+- Object storage, indexes, refs and logs, packs, MIDX, commit graphs, operation history and recovery use the repository's hash and ID width. Files-based GC checks the same format in its isolated replacement store.
+- The new lab compares Git and cogit in both formats. Files-log updates check existing ID widths before appending; oversized or malformed logs may now block a write.
+
+There is no in-place conversion or dual-hash mapping. Older versions cannot read the new format. Keep complete backups; changing the executable or editing the config is not a migration. GC and time-based reflog expiry still require files references.
+
 ## 0.11.0 — 2026-12-29
 
 ### Store refs and logs in a reftable stack

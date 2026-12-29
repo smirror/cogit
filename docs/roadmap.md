@@ -15,12 +15,23 @@
 - **0.9 — update the history index in layers.** [Split commit graphs](internals-graph.md#append-a-layer) reuse previous layers and compare incremental writes with consolidation.
 - **0.10 — find objects across packs.** [Multi-pack indexing](internals-midx.md) maps each unique object ID to a verified location and tests stale hints and repacking.
 - **0.11 — publish refs and logs together.** [Reftable](internals-reftable.md) stores sorted records in a stack, masks old keys with tombstones and compacts the stack without changing live names.
+- **0.12 — follow an object ID through the store.** [Native SHA-256](internals-hash.md) changes tree entries, ref and log values, indexes, pack trailers, history layers and recovery records together. Compare the same workflow with the default SHA-1 layout.
 
-Next topic: SHA-256 repositories, not yet supported. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
+## Choose a practice repository
+
+| Choice at initialization | What to compare | Boundary |
+| --- | --- | --- |
+| Default: SHA-1 and files | Original loose and packed names, ledger, save and undo; [paired save results](save-cost.md#medium-repositories-the-030-comparison) | Existing repositories keep their format; previous versions need not understand newer optional indexes. |
+| `--object-format=sha256` | 64 instead of 40 hex digits, 48 instead of 36 bytes per graph commit row | Both hashes support files, split and sparse indexes, packs, MIDX and commit graphs. No cross-format object translation. |
+| `--ref-format=reftable` with either hash | One manifest rather than separate names and logs; [Git interoperability and compaction](internals-reftable.md) | Single-entry deletion, not time-based expiry. GC is files-only. |
+
+Use `git --git-dir=.cogit rev-parse --show-object-format` and `git --git-dir=.cogit rev-parse --show-ref-format` with recent Git. `init` cannot change either choice. To try another layout, start a new practice repository. Before upgrades stop all writers and back up the worktree and **all** of `.cogit`, including operation records, shelves, shared indexes and optional metadata. Verify a separate restored copy with the matching CLI and `check --full`. Git's `fsck` is a useful comparison, but Git does not protect cogit-only undo roots. Never run Git pruning as a migration step. Follow [recovery](recovery.md) after an interrupted operation.
+
+Maintenance priorities are reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. There is no scheduled publication or automatic migration.
 
 ## Feature releases
 
-Each new user-facing feature gets a separate minor version, resetting the patch number. Reserve patch releases for fixes. Change the package version in `Cargo.toml`, refresh `Cargo.lock` without updating dependencies, add a dated `CHANGELOG.md` entry and update the affected English guides and compatibility table. Include changes since the **last public tag**, not just the current branch. A checkout can precede publication; the GitHub release page is the authority on published tags.
+Each new user-facing feature gets a separate minor version, resetting the patch number. Reserve patch releases for fixes. Change the package version in `Cargo.toml`, refresh `Cargo.lock` without unrelated dependency updates, add a dated `CHANGELOG.md` entry and update the affected English guides and compatibility table. Include changes since the **last public tag**, not just the current branch. A checkout can precede publication; the GitHub release page is the authority on published tags.
 
 For example, for the feature following `v0.2.1`, build with `cargo build --release --locked` and run `python3 scripts/check_version.py --feature-from v0.2.1 --tag v0.3.0 --binary target/release/cogit` (Python 3.11+). Use the actual previous and proposed tags for subsequent releases. CI also checks that the manifest, lockfile, changelog and CLI agree. The checker never pushes, installs or publishes anything.
 

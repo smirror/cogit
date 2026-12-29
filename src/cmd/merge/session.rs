@@ -6,7 +6,6 @@ use super::{
 use crate::cmd::state;
 use cogit::{index::Stages, work, workspace::merge_guard};
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
 use std::{fs, io, path::PathBuf};
 
 const STATE: &str = "merge-state";
@@ -23,13 +22,14 @@ struct Session {
     ready: Option<String>,
 }
 
-fn fingerprint(stages: &Stages) -> io::Result<String> {
+fn fingerprint(repo: &Repository, stages: &Stages) -> io::Result<String> {
     if stages.values().any(|f| f.intent) {
         return Err(io::Error::other("unexpected intent-to-add during merge"));
     }
-    Ok(hex::encode(Sha1::digest(index::list_stages(
-        stages, true, true,
-    )?)))
+    Ok(repo
+        .hash_kind()
+        .digest(&index::list_stages(stages, true, true)?)
+        .to_string())
 }
 fn stage_zero(files: &Snapshot) -> Stages {
     files.iter().map(|(p, f)| ((p.clone(), 0), *f)).collect()
@@ -55,8 +55,8 @@ impl Session {
         to: &Stages,
         create: bool,
     ) -> io::Result<()> {
-        self.before = fingerprint(from)?;
-        self.after = fingerprint(to)?;
+        self.before = fingerprint(repo, from)?;
+        self.after = fingerprint(repo, to)?;
         state::save(repo, STATE, self, create)?;
         if from != to {
             index::replace_stages(repo, from, to)?;
@@ -65,7 +65,7 @@ impl Session {
     }
     fn current(&self, repo: &Repository) -> io::Result<Stages> {
         let stages = index::read_stages(repo)?;
-        let id = fingerprint(&stages)?;
+        let id = fingerprint(repo, &stages)?;
         if id != self.before && id != self.after {
             return Err(io::Error::other(
                 "index changed during merge; preserve merge-state",
@@ -74,6 +74,13 @@ impl Session {
         Ok(stages)
     }
     fn check_head(&self, repo: &Repository) -> io::Result<bool> {
+        // Validate even fields not selected by this transition (e.g. abort).
+        for value in [&self.ours, &self.theirs, &self.before, &self.after]
+            .into_iter()
+            .chain(&self.ready)
+        {
+            repo.hash_kind().parse(value)?;
+        }
         let head = repo.resolve_ref("HEAD")?;
         let id = head.local_tip()?.to_string();
         if head.target() == self.branch {
@@ -186,10 +193,7 @@ pub(super) fn finish(repo: &Repository, abort: bool) -> io::Result<Vec<u8>> {
         return Ok(b"Merge already published; use undo to reverse it.\n".to_vec());
     }
     let current = session.current(repo)?;
-    let ours = session
-        .ours
-        .parse()
-        .map_err(|_| io::Error::other("invalid merge tip"))?;
+    let ours = repo.hash_kind().parse(&session.ours)?;
     let original = stage_zero(&snapshot::from_commit(repo, ours)?);
     if session.aborting && !abort {
         return Err(io::Error::other("interrupted abort; use merge --abort"));
@@ -202,10 +206,9 @@ pub(super) fn finish(repo: &Repository, abort: bool) -> io::Result<Vec<u8>> {
     }
     let source = session.source(repo)?;
     let id = if let Some(id) = &session.ready {
-        id.parse()
-            .map_err(|_| io::Error::other("invalid pending merge ID"))?
+        repo.hash_kind().parse(id)?
     } else {
-        if current == original && fingerprint(&current)? != session.after {
+        if current == original && fingerprint(repo, &current)? != session.after {
             return Err(io::Error::other(
                 "interrupted before conflict publication; use merge --abort",
             ));
