@@ -26,6 +26,9 @@ fn shared(repo: &Repository, id: ObjectId) -> io::Result<Vec<Record>> {
     let bytes = shared_bytes(repo, id)?;
     // parse checks the contents against the trailer; also bind it to the link.
     let parsed = parse(&bytes)?;
+    if parsed.sparse {
+        return Err(invalid(directories::SPLIT_ERROR));
+    }
     if !bytes.ends_with(id.as_bytes()) || parsed.link.is_some() {
         return Err(invalid("misnamed or nested shared index"));
     }

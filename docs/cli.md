@@ -8,7 +8,7 @@ and return a nonzero status. If a file is in the way, move it aside, inspect
 
 ## Check which build you are running
 
-The [implementation labs](internals.md) are in the evolving checkout, not the published v0.2.1 release. Both can report `0.2.1`. After `cargo build --locked` at the source root, compare `./target/debug/cogit --help` with `cogit --help` on your `PATH`. Use the same binary throughout a lab.
+The [implementation labs](internals.md) require 0.3.0 or later. Match the guides to the version you run. After `cargo build --locked` at the source root, compare `./target/debug/cogit --help` with `cogit --help` on your `PATH`. Use the same binary throughout a lab.
 
 In a disposable repository, distinguish commands that inspect storage from commands that write it:
 

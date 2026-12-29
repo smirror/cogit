@@ -31,3 +31,5 @@ jobs:
         run: cargo test --locked --all-targets --all-features
       - name: Run README walkthroughs in isolated worktrees
         run: python3 scripts/check_readme.py
+      - name: Verify the CLI version and release notes
+        run: python3 scripts/check_version.py

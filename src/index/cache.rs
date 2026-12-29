@@ -303,8 +303,12 @@ pub fn write_tree(repo: &Repository) -> io::Result<(ObjectId, TreeStats)> {
     let count = state.records.len();
     state.records.retain(|r| !r.file.intent);
     let id = directory(repo, &state.records, 0, 0, &mut tree, &mut stats)?;
-    // Do not persist counts over an incomplete projection or an overlay.
-    if count == state.records.len() && state.base.is_none() && state.checksum.is_some() {
+    // TREE counts physical entries, not expanded sparse files or split overlays.
+    if count == state.records.len()
+        && state.base.is_none()
+        && state.directories.is_none()
+        && state.checksum.is_some()
+    {
         let data = tree.bytes();
         if state.tree.as_ref() != Some(&data) {
             state.tree = Some(data);

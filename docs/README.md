@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Interrupted an update? Start here](recovery.md)
 
-These guides follow the local Rust checkout. The [published v0.2.1 release](../CHANGELOG.md) predates the implementation labs. Use a separate disposable repository for each experiment, not the checkout itself.
+These guides follow the local Rust checkout. Check the [changelog](../CHANGELOG.md) for the first release of each feature. Version 0.2.1 predates the implementation labs. Use a separate disposable repository for each experiment, not the checkout itself.
 
 - **Implement Git in Rust:** [Follow one file](#follow-the-file) into a commit and a two-branch merge. Then try the [implementation labs](internals.md): inspect the bytes, trace the algorithm and test where a shortcut would give a wrong answer.
 - **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).

@@ -1,4 +1,4 @@
-//! `ls-files` reads the physical index, not the worktree. In particular a
+//! `ls-files` reads the index, not the worktree. In particular a
 //! skip-worktree entry still has a name even when its file is absent.
 use super::{Loaded, Record, Snapshot, Stages, Tracked};
 use crate::object::tree::quote_name;
@@ -7,6 +7,9 @@ use std::io::{self, Write};
 
 #[derive(clap::Args, Default)]
 pub struct ListFiles {
+    /// Show collapsed directories instead of their skipped files.
+    #[arg(long)]
+    sparse: bool,
     /// Include mode, object ID and stage.
     #[arg(short = 's', long)]
     stage: bool,
@@ -27,7 +30,13 @@ pub struct ListFiles {
 impl ListFiles {
     pub fn run(&self, repo: &Repository) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        for r in Loaded::load(repo)?.records {
+        let state = Loaded::load(repo)?;
+        let records = if self.sparse {
+            state.physical()
+        } else {
+            state.records.as_slice().into()
+        };
+        for r in records.iter() {
             if self.unmerged && r.stage == 0 {
                 continue;
             }
@@ -43,7 +52,7 @@ impl ListFiles {
             }
             self.entry(&mut out, &r.path, r.stage, r.file)?;
             if self.debug {
-                debug(&mut out, &r)?;
+                debug(&mut out, r)?;
             }
         }
         Ok(out)
@@ -51,7 +60,7 @@ impl ListFiles {
 
     fn entry(&self, out: &mut Vec<u8>, path: &[u8], stage: u8, file: Tracked) -> io::Result<()> {
         if self.stage || self.unmerged {
-            write!(out, "{} {} {stage}\t", file.mode.raw(), file.id)?;
+            write!(out, "{:0>6} {} {stage}\t", file.mode.raw(), file.id)?;
         }
         if self.nul {
             out.extend_from_slice(path);

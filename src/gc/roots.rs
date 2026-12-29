@@ -100,7 +100,7 @@ fn cache_tree(mut data: &[u8], roots: &mut Roots) -> io::Result<()> {
 
 fn index_roots(repo: &Repository, bytes: &[u8], shared: bool, roots: &mut Roots) -> io::Result<()> {
     let (entries, tree) = index::for_collection(repo, bytes, shared)?;
-    roots.extend(entries.values().map(|e| (e.id, Some("blob"))));
+    roots.extend(entries.iter().map(|e| (e.id, Some(e.mode.kind()))));
     if let Some(data) = tree {
         cache_tree(&data, roots)?;
     }

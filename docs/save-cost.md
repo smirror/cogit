@@ -6,6 +6,19 @@ every distinct HEAD blob, including the previous version of the selected file.
 The median release CLI time fell from **4.976 s to 1.720 s** (2.89×); p95
 fell from **5.357 s to 1.973 s**. This is not a constant-time save.
 
+## Medium repositories: the 0.3.0 comparison
+
+A one-path save still has to validate **every distinct blob** in the old tree. Instead of skipping an unselected object or overlapping the two durable reflog appends, [the verifier](../src/snapshot.rs) starts using its two readers at 512 distinct IDs instead of 65,536. It joins them before publishing anything. A single available CPU, a short list or many paths with few unique IDs still use the serial loop. This is a scheduling choice, not a change in asymptotic cost: O(distinct object bytes) input, O(distinct IDs) bookkeeping and up to two live decode buffers instead of one. Large objects can cost substantially more memory than the tiny blobs measured here. 512 is a policy between two measurements, not a fitted crossover.
+
+Compare release builds of `74ce549` and the same code with **only** this cutoff changed. Run `python3 -B scripts/save_cost/paired.py /path/to/before /path/to/after --pairs 24` (also try `--shape shared`). The [driver](../scripts/save_cost/paired.py) alternates AB/BA after two discarded warmups, resets both reflogs, checks their old and new tips, and compares the commit, tree, staged entries and all worktree bytes and modes with Git outside the timed interval. Time includes process startup. This is a warm macOS sample, not a prediction for other storage.
+
+| Distinct blobs | Wall median ± median absolute deviation, ms | CPU median, ms | Peak RSS median, MiB |
+| ---: | ---: | ---: | ---: |
+| 100 | 72.57 ± 16.69 → 75.57 ± 18.17 | 11.91 → 11.74 | 4.72 → 4.69 |
+| 1,000 | 94.67 ± 3.84 → 86.67 ± 4.00 | 38.37 → 47.15 | 5.52 → 5.59 |
+
+At 1,000, 22 of 24 pairs improved. A separate 12-pair run gave 87.85 → 80.77 ms (9 wins). The ~8% wall reduction **costs more CPU**. Both 100-path cases run identical serial code; the small increase in separate medians is within the observed scatter. With 1,000 paths but only 100 IDs both use that same serial path (65.81 → 63.67 ms); no speedup is claimed there. `wait4` reported zero block transfers on this host, not zero I/O. A separate [instrumented build](../scripts/save_cost/build_probe.py) counted 1,001 blob reads including the new one, 53,978 compressed loose bytes read, 2,906 written, 562,793 index bytes read and 80,356 written at 1,000. Probes are not timing inputs. See [the failure tests](../tests/incremental.rs) for corruption in either half of the verification list. The larger historical comparison below predates this change.
+
 ## Why two trees, not one thousand and one?
 
 Imagine a root with 1,000 folders of 100 files each. A Git tree contains child

@@ -10,6 +10,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 
 mod cache;
+mod directories;
 mod list;
 mod names;
 pub mod sparse;
@@ -65,15 +66,16 @@ impl Record {
     }
 }
 fn mode_bits(mode: Mode) -> u32 {
-    if mode == Mode::Executable {
-        0o100755
-    } else {
-        0o100644
+    match mode {
+        Mode::Executable => 0o100755,
+        Mode::File => 0o100644,
+        Mode::Directory => 0o040000,
     }
 }
 
 #[derive(Default)]
 struct Parsed {
+    sparse: bool,
     version: u32,
     unknown_extension: bool,
     records: Vec<Record>,
@@ -173,6 +175,7 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
             return Err(invalid("truncated index entry"));
         }
         let mode = match number(&rest[24..]) {
+            0o040000 => Mode::Directory,
             0o100644 => Mode::File,
             0o100755 => Mode::Executable,
             _ => return Err(invalid("unsupported index mode")),
@@ -217,6 +220,8 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
             .get(8..end)
             .ok_or_else(|| invalid("truncated index extension"))?;
         match &rest[..4] {
+            b"sdir" if !parsed.sparse && payload.is_empty() => parsed.sparse = true,
+            b"sdir" => return Err(invalid("duplicate or nonempty sdir extension")),
             b"TREE" if parsed.tree.is_none() => parsed.tree = Some(payload.to_vec()),
             b"link" if parsed.link.is_none() => parsed.link = Some(payload.to_vec()),
             b"TREE" => return Err(invalid("duplicate TREE extension")),
@@ -224,6 +229,17 @@ fn parse(bytes: &[u8]) -> io::Result<Parsed> {
             _ => return Err(invalid("unknown mandatory index extension")),
         }
         rest = &rest[end..];
+    }
+    if parsed.sparse && parsed.link.is_some() {
+        return Err(invalid(directories::SPLIT_ERROR));
+    }
+    if !parsed.sparse
+        && parsed
+            .records
+            .iter()
+            .any(|r| r.file.mode == Mode::Directory)
+    {
+        return Err(invalid("sparse directory without sdir extension"));
     }
     if version == 3
         && parsed.link.is_none()
@@ -289,7 +305,7 @@ fn logical(records: Vec<Record>) -> io::Result<Snapshot> {
 /// Self-contained stage-zero snapshots used in journals are never overlays.
 pub fn decode(bytes: &[u8]) -> io::Result<Snapshot> {
     let p = parse(bytes)?;
-    if p.link.is_some() || p.records.iter().any(|r| r.skip) {
+    if p.sparse || p.link.is_some() || p.records.iter().any(|r| r.skip) {
         return Err(invalid("expected a standalone index snapshot"));
     }
     validate_records(&p.records)?;
@@ -306,6 +322,8 @@ pub fn encode(entries: &Snapshot) -> io::Result<Vec<u8>> {
 
 #[derive(Default)]
 struct Loaded {
+    // `records` is always expanded. Some(empty) still means an sdir index.
+    directories: Option<Vec<Record>>,
     version: u32,
     unknown_extension: bool,
     records: Vec<Record>,
@@ -336,6 +354,9 @@ impl Loaded {
         shared: bool,
     ) -> io::Result<Self> {
         let p = parse(bytes)?;
+        if shared && p.sparse {
+            return Err(invalid(directories::SPLIT_ERROR));
+        }
         if shared && p.link.is_some() {
             return Err(invalid("nested shared index"));
         }
@@ -348,8 +369,15 @@ impl Loaded {
         } else {
             (p.records, None)
         };
+        let (records, directories) = if p.sparse {
+            let (files, dirs) = directories::expand(repo, records)?;
+            (files, Some(dirs))
+        } else {
+            (records, None)
+        };
         validate_records(&records)?;
         Ok(Self {
+            directories,
             version: p.version,
             unknown_extension: p.unknown_extension,
             records,
@@ -367,28 +395,48 @@ impl Loaded {
                 .zip(index)
                 .all(|(r, (p, f))| r.stage == 0 && &r.path == p && r.file == *f)
     }
+    fn physical(&self) -> std::borrow::Cow<'_, [Record]> {
+        match &self.directories {
+            Some(dirs) if !dirs.is_empty() => directories::fold(&self.records, dirs).into(),
+            _ => (&self.records[..]).into(),
+        }
+    }
+    fn roots(&self) -> Vec<Tracked> {
+        self.physical().iter().map(|r| r.file).collect()
+    }
     fn serialise(&self, repo: &Repository) -> io::Result<Vec<u8>> {
         if self.base.is_some() {
             return split::encode_split(repo, &self.records, self.base, self.version);
         }
-        match &self.tree {
-            Some(t) => encode_records(&self.records, &[(b"TREE", t)], self.version),
-            None => encode_records(&self.records, &[], self.version),
+        let mut extensions: Vec<(&[u8; 4], &[u8])> = Vec::new();
+        if let Some(tree) = &self.tree {
+            extensions.push((b"TREE", tree));
         }
+        if self.directories.is_some() {
+            extensions.push((b"sdir", &[]));
+        }
+        encode_records(&self.physical(), &extensions, self.version)
     }
 }
+/// Report the logical stage count but walk physical roots, including trees
+/// that may be reachable only through an uncommitted sparse directory.
+pub fn for_check(repo: &Repository) -> io::Result<(usize, Vec<Tracked>)> {
+    let state = Loaded::load(repo)?;
+    Ok((state.records.len(), state.roots()))
+}
+
 /// The collector must use the real entry decoder to locate extensions. An
 /// optional extension can name additional roots (e.g. Git's resolve-undo).
 pub(crate) fn for_collection(
     repo: &Repository,
     bytes: &[u8],
     shared: bool,
-) -> io::Result<(Stages, Option<Vec<u8>>)> {
+) -> io::Result<(Vec<Tracked>, Option<Vec<u8>>)> {
     let state = Loaded::from_bytes(repo, bytes, None, shared)?;
     if state.unknown_extension {
         return Err(invalid("unsupported index extension during GC"));
     }
-    Ok((stages(state.records), state.tree))
+    Ok((state.roots(), state.tree))
 }
 
 pub fn version(repo: &Repository) -> io::Result<u32> {
@@ -544,6 +592,13 @@ pub fn set_split(repo: &Repository, enabled: bool) -> io::Result<()> {
     check_present(repo, &state)?;
     if state.records.iter().any(|r| r.stage != 0) {
         return Err(invalid("unmerged index"));
+    }
+    if state.directories.is_some() {
+        return if enabled {
+            Err(invalid(directories::SPLIT_ERROR))
+        } else {
+            Ok(())
+        };
     }
     let bytes = if enabled {
         split::encode_split(repo, &state.records, None, state.version)?

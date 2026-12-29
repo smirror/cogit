@@ -1,4 +1,4 @@
-//! Directory selection via skip-worktree, not a sparse-directory index.
+//! Directory selection via skip-worktree, optionally with collapsed trees.
 //! The entire index and every saved blob survive. A sparse transition is a
 //! change of representation, not a commit or a new undo cursor position.
 use super::*;
@@ -28,13 +28,26 @@ impl Plan {
 
 /// Set literal directory prefixes; None restores a fully populated worktree.
 pub fn set(repo: &Repository, directories: Option<&[PathBuf]>) -> io::Result<()> {
+    set_with_index(repo, directories, None)
+}
+
+/// Absent a layout flag, retain the current format until checkout is disabled.
+pub fn set_with_index(
+    repo: &Repository,
+    directories: Option<&[PathBuf]>,
+    sparse_index: Option<bool>,
+) -> io::Result<()> {
     let _guard = workspace::guard(repo, false)?;
     let lock = IndexLock::acquire(repo)?;
     let head = repo.resolve_ref("HEAD")?;
     let _refs = LockedHead::acquire(repo, &head, None)?;
     let mut state = Loaded::load(repo)?;
     check_present(repo, &state)?;
-    let files = snapshot::from_tip(repo, head.id)?;
+    let collapse = directories.is_some() && sparse_index.unwrap_or(state.directories.is_some());
+    if collapse && state.base.is_some() {
+        return Err(invalid(directories::SPLIT_ERROR));
+    }
+    let (files, tree) = snapshot::for_save(repo, head.id)?;
     if !state.matches(&files) {
         return Err(invalid(
             "save or unpick pending index changes before sparse checkout",
@@ -89,7 +102,21 @@ pub fn set(repo: &Repository, directories: Option<&[PathBuf]>) -> io::Result<()>
             ..Record::new(path, record.file, 0)
         };
     }
+    let dirs = collapse
+        .then(|| directories::collapse(&state.records, &tree))
+        .transpose()?;
+    let layout_changed = state.directories != dirs;
+    if layout_changed {
+        if state.unknown_extension {
+            return Err(invalid("refusing to discard an unknown index extension"));
+        }
+        state.directories = dirs;
+        state.tree = None; // TREE counts physical entries, not expanded files.
+    }
     if hidden.is_empty() && exposed.is_empty() {
+        if layout_changed {
+            lock.commit(Some(sum), &state.serialise(repo)?)?;
+        }
         return Ok(());
     }
     let bytes = state.serialise(repo)?;

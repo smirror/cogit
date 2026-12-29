@@ -110,8 +110,9 @@ fn expand(
 /// Only independent, immutable object reads run concurrently. Join every
 /// worker before preparing a tree; no worker can publish the index or refs.
 fn verify_blobs(store: &ObjectStore, ids: &[ObjectId]) -> io::Result<()> {
-    // Conservative cutoff from the distinct-object screen in docs/save-cost.md.
-    // Avoid worker overhead for small or highly shared trees.
+    // Count distinct IDs, not paths. Two bounded readers amortize their
+    // startup on medium trees without parallelizing any writes or syncs.
+    const MIN_PARALLEL: usize = 512;
     const WORKERS: usize = 2;
     let check = |chunk: &[ObjectId]| -> io::Result<()> {
         for id in chunk {
@@ -119,7 +120,7 @@ fn verify_blobs(store: &ObjectStore, ids: &[ObjectId]) -> io::Result<()> {
         }
         Ok(())
     };
-    if ids.len() < 65_536 {
+    if ids.len() < MIN_PARALLEL {
         return check(ids);
     }
     let workers = std::thread::available_parallelism()
@@ -142,6 +143,18 @@ fn verify_blobs(store: &ObjectStore, ids: &[ObjectId]) -> io::Result<()> {
 }
 
 impl VerifiedTree {
+    /// The flat index cannot represent empty subtrees. Do not silently
+    /// introduce any by substituting a saved directory for its files.
+    pub(crate) fn sparse_directory(&self, prefix: &[u8]) -> io::Result<ObjectId> {
+        if self.empty {
+            return Err(invalid("cannot collapse a snapshot with empty subtrees"));
+        }
+        self.dirs
+            .get(prefix)
+            .copied()
+            .ok_or_else(|| invalid("missing saved directory"))
+    }
+
     pub(crate) fn write(
         mut self,
         repo: &Repository,
