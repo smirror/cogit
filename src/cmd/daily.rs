@@ -17,32 +17,19 @@ pub fn save(message: String, paths: &[PathBuf], index_only: bool) -> io::Result<
     }
     let repo = Repository::discover(".")?;
     let ws = Workspace::begin(&repo)?;
-    let parent = snapshot::from_tip(&repo, ws.head.id)?;
-    if !parent.is_empty() && !repo.git_dir().join("index").try_exists()? {
-        return Err(io::Error::other(
-            "missing index; refusing to record deletions",
-        ));
-    }
-    let legacy = index_only || stage::has_picks(&parent, &ws.index);
-    let (entries, next) = if legacy {
-        if !paths.is_empty() || ws.index.values().any(|entry| entry.intent) {
-            return Err(io::Error::other("cannot mix picked content and tracking; review 'cogit diff --cached' and unpick first"));
-        }
-        (ws.index.clone(), ws.index.clone())
-    } else {
-        stage::prepare_save(&repo, &parent, &ws.index, paths)?
-    };
-    if entries == parent {
-        return Err(io::Error::other(if legacy {
-            "nothing picked"
-        } else {
-            "no tracked changes to save; use 'cogit track <path>' for new files"
-        }));
-    }
-    let tree = snapshot::write_tree(&repo, &entries)?;
-    let id = commit_tree::create(&repo, tree, ws.head.id.into_iter().collect(), vec![message])?;
-    ws.save(id, next)?;
-    if legacy && !index_only {
+    let selected = paths
+        .iter()
+        .map(|path| work::relative(&repo, path))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut picked = false;
+    let id = ws.prepare_and_save(&selected, |head, index| {
+        let stage::SavePlan { tree, next, legacy } =
+            stage::plan_save(&repo, head.id, index, paths, index_only)?;
+        picked = legacy;
+        let id = commit_tree::create(&repo, tree, head.id.into_iter().collect(), vec![message])?;
+        Ok((id, next))
+    })?;
+    if picked && !index_only {
         eprintln!("cogit: saved existing picks only; later edits remain on disk");
     }
     Ok(format!("{id}\n").into_bytes())
@@ -63,13 +50,16 @@ fn union<'a>(a: &'a Snapshot, b: &'a Snapshot) -> BTreeSet<&'a Vec<u8>> {
 /// The everyday view compares working files with HEAD. Old picks retain
 /// their two-part view until they are saved or explicitly unpicked.
 pub fn status(overview: bool) -> io::Result<Vec<u8>> {
-    let repo = Repository::discover(".")?;
+    status_in(&Repository::discover(".")?, overview)
+}
+
+pub fn status_in(repo: &Repository, overview: bool) -> io::Result<Vec<u8>> {
     let tip = repo.resolve_ref("HEAD")?;
-    let head = snapshot::from_tip(&repo, tip.id)?;
-    let index = index::read(&repo)?;
-    let paths = work::paths(&repo)?;
-    let current = work::tracked(&repo, &index, &paths)?;
-    let ignore = work::Ignore::load(&repo)?;
+    let head = snapshot::from_tip(repo, tip.id)?;
+    let index = index::read(repo)?;
+    let paths = work::paths(repo)?;
+    let current = work::tracked(repo, &index, &paths)?;
+    let ignore = work::Ignore::load(repo)?;
     let mut out = Vec::new();
     let legacy = stage::has_picks(&head, &index);
     let mut pending = Vec::new();

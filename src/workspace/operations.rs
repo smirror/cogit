@@ -291,6 +291,26 @@ impl Journal {
         self.execute(repo, lock, false, || refs.publish(&op.before, &op.after))
     }
 
+    fn preview(&self, repo: &Repository) -> io::Result<()> {
+        match fs::symlink_metadata(repo.git_dir().join("index.lock")) {
+            Ok(_) => {
+                return Err(invalid(
+                    "index locked; retry after the other writer finishes",
+                ))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let op = self.operation()?;
+        Transaction::preview(repo, &op.before, &op.after)?;
+        if index::read_for_update(repo)? != self.old {
+            return Err(invalid(
+                "index changed; review cogit status before retrying",
+            ));
+        }
+        self.preflight(repo)
+    }
+
     fn summary(&self, verb: &str) -> io::Result<Vec<u8>> {
         let op = self.operation()?;
         let mut out = Vec::new();
@@ -515,9 +535,72 @@ pub fn unshelve(repo: &Repository) -> io::Result<()> {
     plan.apply_refs(repo, ws.lock)
 }
 
+/// A compact view of the current commit and the applied side of the local
+/// operation cursor. No snapshots, object writes or index/ref reservations.
+pub fn context(
+    repo: &Repository,
+    changes: impl FnOnce(&Repository) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<u8>> {
+    // Keep the same guard across history, preview and working changes. A
+    // cooperating writer must not move the cursor between sections.
+    let _guard = guard(repo, false)?;
+    let head = repo.resolve_ref("HEAD")?;
+    let entries = index::read(repo)?;
+    let mut out = Vec::new();
+    write!(out, "@ {} ", head.target())?;
+    if let Some(id) = head.id {
+        let crate::object::Object::Commit(commit) = repo.objects().read(&id)? else {
+            return Err(invalid("expected HEAD commit"));
+        };
+        let title = commit
+            .message()
+            .split(|b| *b == b'\n')
+            .next()
+            .unwrap_or_default();
+        writeln!(out, "{id} {:?}", String::from_utf8_lossy(title))?;
+        for parent in commit.parents() {
+            writeln!(out, "  parent {parent}")?;
+        }
+    } else {
+        writeln!(out, "(no saves yet)")?;
+    }
+    let cursor = Cursor::load(repo)?;
+    writeln!(out, "Recent applied operations (newest first):")?;
+    for id in cursor.undo.iter().rev().take(3) {
+        let entry = Journal::entry(repo, id)?;
+        writeln!(out, "  {} {}", &id[..12], entry.operation()?.action)?;
+    }
+    match replay_locked(repo, cursor, false, true) {
+        Ok(summary) => out.extend(summary),
+        Err(e) => writeln!(out, "Cannot undo: {e}")?,
+    }
+    let status = changes(repo)?;
+    // Native Git does not participate in our flock.
+    if head != repo.resolve_ref("HEAD")? || entries != index::read(repo)? {
+        return Err(invalid(
+            "HEAD or index changed while reading context; retry",
+        ));
+    }
+    out.extend_from_slice(b"Working changes:\n");
+    if status.is_empty() {
+        out.extend_from_slice(b"  (none)\n");
+    } else {
+        out.extend(status);
+    }
+    Ok(out)
+}
+
 pub fn replay(repo: &Repository, redo: bool, preview: bool) -> io::Result<Vec<u8>> {
     let _guard = guard(repo, false)?;
-    let before = Cursor::load(repo)?;
+    replay_locked(repo, Cursor::load(repo)?, redo, preview)
+}
+
+fn replay_locked(
+    repo: &Repository,
+    before: Cursor,
+    redo: bool,
+    preview: bool,
+) -> io::Result<Vec<u8>> {
     let mut after = before.clone();
     let verb = if redo { "redo" } else { "undo" };
     let (src, dst) = if redo {
@@ -538,10 +621,21 @@ pub fn replay(repo: &Repository, redo: bool, preview: bool) -> io::Result<Vec<u8
     }
     let summary = plan.summary(verb)?;
     if preview {
-        return Ok(summary);
+        plan.preview(repo).map_err(|e| {
+            invalid(format!(
+                "{}: {e}",
+                String::from_utf8_lossy(&summary).trim_end()
+            ))
+        })?;
     }
+    let mut seen = std::collections::HashSet::new();
     for entry in plan.new.values() {
-        repo.objects().read_blob(&entry.id)?;
+        if seen.insert(entry.id) {
+            repo.objects().read_blob(&entry.id)?;
+        }
+    }
+    if preview {
+        return Ok(summary);
     }
     plan.op.as_mut().unwrap().transition = Some((before, after));
     plan.apply_refs(repo, IndexLock::acquire(repo)?)?;

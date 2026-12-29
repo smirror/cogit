@@ -58,6 +58,7 @@ cogit log --oneline
 | Switch to a branch, creating it if needed | `cogit switch <name>` |
 | Move a tracked file, keeping edits | `cogit mv <old> <new>` |
 | Bring back a saved version | `cogit restore --from <revision> <path>` |
+| See HEAD, working changes, recent operations and undo readiness | `cogit context` |
 | Preview, undo or redo a local operation | `cogit undo --preview`, `cogit undo`, `cogit redo` |
 | Set tracked work aside and bring it back | `cogit shelve`, `cogit unshelve` |
 | Name a save and compare it to current files | `cogit tag start`, `cogit diff start` |
@@ -238,7 +239,7 @@ cargo test --locked --all-targets --all-features
 python3 scripts/check_readme.py
 ```
 
-Use the [testing guide](docs/testing.md) to run a single suite or find the tests for a specific behavior. The [reading list](docs/README.md#further-reading) covers Git formats and implementation tutorials.
+See [saving one path in a large repository](docs/save-cost.md) for measurements, trade-offs and a reproducible Git comparison. Use the [testing guide](docs/testing.md) to run a single suite or find the tests for a specific behavior. The [reading list](docs/README.md#further-reading) covers Git formats and implementation tutorials.
 
 ## License
 

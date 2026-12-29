@@ -14,7 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 
 mod operations;
 use operations::Details;
-pub use operations::{replay, shelve, unshelve};
+pub use operations::{context, replay, shelve, unshelve};
 
 const JOURNAL: &str = "worktree-recovery";
 const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";
@@ -122,6 +122,50 @@ impl<'a> Workspace<'a> {
             Movement::Stay,
             action,
         )
+    }
+
+    /// For explicit indexed files, prepare immutable objects without holding
+    /// writer locks. Directory selections, index-only and whole-worktree saves
+    /// keep the original serialized path: rereading every file would cost more.
+    pub fn prepare_and_save(
+        self,
+        selected: &[Vec<u8>],
+        prepare: impl FnOnce(&ResolvedRef, &Snapshot) -> io::Result<(ObjectId, Snapshot)>,
+    ) -> io::Result<ObjectId> {
+        let (ws, id, next) =
+            if selected.is_empty() || !selected.iter().all(|p| self.index.contains_key(p)) {
+                let (id, next) = prepare(&self.head, &self.index)?;
+                (self, id, next)
+            } else {
+                let Self {
+                    repo,
+                    _guard,
+                    lock,
+                    head,
+                    index,
+                } = self;
+                drop(lock);
+                drop(_guard);
+                let (id, next) = prepare(&head, &index)?;
+                let ws = Self::begin(repo)?;
+                if head != ws.head || index != ws.index {
+                    return Err(invalid(
+                        "HEAD or index changed during save; review cogit status and retry",
+                    ));
+                }
+                for path in selected {
+                    if current(repo, path)?.as_ref() != next.get(path) {
+                        return Err(invalid(format!(
+                            "selected file {:?} changed during save; review cogit diff and retry",
+                            std::ffi::OsStr::from_bytes(path)
+                        )));
+                    }
+                }
+                (ws, id, next)
+            };
+        // apply locks and rechecks the entire ref chain and the index again.
+        ws.save(id, next)?;
+        Ok(id)
     }
 
     /// Publish the new index and HEAD together using the checkout recovery journal.
