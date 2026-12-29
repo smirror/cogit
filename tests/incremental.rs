@@ -188,6 +188,49 @@ fn a_competing_process_cannot_publish_a_mixed_save() {
 }
 
 #[test]
+fn both_halves_of_a_medium_save_must_validate_before_publication() {
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    let names: Vec<_> = (0..512).map(|i| format!("f{i:03}")).collect();
+    for name in &names {
+        put(&s, name, name.as_bytes());
+    }
+    success(s.git().args(["update-index", "--add", "--"]).args(&names));
+    success(s.git().args(["commit", "-m", "base"]));
+    put(&s, "f100", b"selected");
+    let meta = s.work.join(".cogit");
+    let state = || {
+        [
+            "refs/heads/main",
+            "index",
+            "logs/HEAD",
+            "logs/refs/heads/main",
+            "operations",
+        ]
+        .map(|file| fs::read(meta.join(file)).ok())
+    };
+    let before = state();
+    for path in ["f000", "f511"] {
+        let id = String::from_utf8(success(
+            s.git().args(["rev-parse", &format!("HEAD:{path}")]),
+        ))
+        .unwrap();
+        let id = id.trim();
+        let object = meta.join("objects").join(&id[..2]).join(&id[2..]);
+        let original = meta.join("aside");
+        fs::rename(&object, &original).unwrap();
+        fs::write(&object, b"corrupt").unwrap();
+        failure(s.cogit().args(["save", "partial", "f100"]));
+        assert_eq!(state(), before);
+        assert_eq!(fs::read(s.work.join("f100")).unwrap(), b"selected");
+        assert!(!meta.join("worktree-recovery").exists());
+        fs::rename(original, object).unwrap();
+    }
+    success(s.cogit().args(["save", "partial", "f100"]));
+    assert_eq!(success(s.git().args(["show", "HEAD:f100"])), b"selected");
+}
+
+#[test]
 fn unselected_picks_missing_index_and_bad_objects_leave_state_intact() {
     let s = Sandbox::new();
     success(s.cogit().arg("init"));

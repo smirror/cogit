@@ -6,7 +6,17 @@
 
 - **0.1 — read the storage.** The [original learning plan](https://github.com/smirror/cogit/issues/30) covered loose objects, refs, the index, local branches and whole-file merges. Git can inspect the resulting repository with `--git-dir=.cogit`.
 - **0.2 — work with it.** Register files once, save selected changes, move and restore paths, inspect history and manage names. Practice recovering from a mistaken operation, setting work aside and checking storage without changing it. Configure the CLI independently of Git.
-- **Next — implement the internals.** Follow the [implementation labs](internals.md) from the index through replay. The goal is to explain why a VCS needs each structure by building it and comparing the result with Git. Maintenance still prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
+- **0.3 — implement and measure the internals.** Follow the [implementation labs](internals.md) through cached trees, split and v4 indexes, sparse checkout, diff and text merge, packed refs and reflogs, packs and deltas, GC, commit graphs and local replay. Inspect packs with `verify-pack`. [Sparse index](internals-sparse.md#sparse-index) and [medium-size saves](save-cost.md) show that reducing storage, latency and CPU are different goals.
+
+Next topics, in order: rename-aware merges, recursive merge bases, blame, interactive rebase, reflog selectors and expiry, split commit graphs, multi-pack indexes, reftable and SHA-256 repositories. These are plans, not features of the current release. Maintenance prioritizes reproducible data-loss reports, interruption tests, diagnostics, compatibility, dependency updates and executable examples. No release date is promised.
+
+## Feature releases
+
+Each new user-facing feature gets a separate minor version, resetting the patch number. Reserve patch releases for fixes. Change the package version in `Cargo.toml`, refresh `Cargo.lock` without updating dependencies, add a dated `CHANGELOG.md` entry and update the affected English guides and compatibility table. Include changes since the **last public tag**, not just the current branch. A checkout can precede publication; the GitHub release page is the authority on published tags.
+
+For example, for the feature following `v0.2.1`, build with `cargo build --release --locked` and run `python3 scripts/check_version.py --feature-from v0.2.1 --tag v0.3.0 --binary target/release/cogit` (Python 3.11+). Use the actual previous and proposed tags for subsequent releases. CI also checks that the manifest, lockfile, changelog and CLI agree. The checker never pushes, installs or publishes anything.
+
+Run the [test suites](testing.md) and the upgrade lab against a saved copy of the previous CLI. Verify the PR head, checks and merged `main` commit, then verify its CI. With publication authorized, tag that exact commit and publish its notes. Compare the remote tag, release page and version before updating an installed binary. Preserve the previous executable; stage and verify its replacement on the same filesystem, switch by rename, then run `--version` and exercise the feature via the normal entry point in a disposable repository. Restore the saved executable if the smoke test fails. Restoring a CLI does not downgrade an on-disk format: keep a full backup before migrating real data.
 
 ## Maintenance policy
 

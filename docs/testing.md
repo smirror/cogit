@@ -43,7 +43,7 @@ For another integration suite, use the filename under `tests/` without `.rs` aft
 
 ## Test an implementation lab
 
-These suites exercise the evolving [local labs](internals.md), not the published v0.2.1 binary. Run, for example, `cargo test --locked --test index_cache`. Start by predicting the result without the optimization, then check that the shortcut agrees or refuses unsafe input.
+These suites exercise the [local labs](internals.md) using binaries built from this checkout. Run, for example, `cargo test --locked --test index_cache`. Start by predicting the result without the optimization, then check that the shortcut agrees or refuses unsafe input.
 
 | Question | Focused suites |
 | --- | --- |

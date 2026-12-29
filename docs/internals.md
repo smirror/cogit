@@ -13,7 +13,7 @@ Start with the [walkthrough](README.md#follow-the-file) if you want to see the b
 7. [Topological order, commit graphs, generations and changed paths](internals-graph.md)
 8. [Cherry-pick and linear rebase](internals-replay.md)
 
-The labs describe this **source checkout**, not the published 0.2.1 binary. Build from the root with `cargo build --release --locked`. For snippets that start inside a repository, use a fresh empty worktree with an isolated HOME, `target/release` on PATH, a fixed author and committer, and run `cogit init` first. Use one repository per chapter, not one for the whole series. [The integration walkthrough](../tests/internals.rs) combines the formats in disposable fixtures.
+The labs describe this **source checkout**. Use the matching version of the CLI. Build from the root with `cargo build --release --locked`. For snippets that start inside a repository, use a fresh empty worktree with an isolated HOME, `target/release` on PATH, a fixed author and committer, and run `cogit init` first. Use one repository per chapter, not one for the whole series. [The integration walkthrough](../tests/internals.rs) combines the formats in disposable fixtures.
 
 ## Starting point and experiments
 
@@ -22,7 +22,7 @@ At `69ab6f9a02a07d0f338637a06dd2157dd8dd89f1` the single-path writer already reu
 | Step | Build and inspect | Compare with Git | Failure and cost to measure |
 | --- | --- | --- | --- |
 | 1 | Index v2–v4 names, stat hints, racy timestamps, cache-tree counts and IDs | `ls-files --debug`, `write-tree` | Same length and mtime must not hide a change; count checked bytes and tree writes |
-| 1b | `link`, shared index, delete/replace bitmaps and directory-level sparse checkout | `update-index --split-index`, `ls-files -t` | Missing base, late edits, skipped paths; overlay bytes vs full index |
+| 1b | `link`, shared index, delete/replace bitmaps, sparse checkout and `sdir` entries | `update-index --split-index`, `ls-files -t --sparse` | Missing base, late edits, skipped paths; overlay bytes vs full index |
 | 2 | Shortest edit paths, unique-line anchors, inferred moves | `diff --no-index`, `diff -M` | Repeated lines and ties; edit length, candidate count, memory |
 | 3 | Best common ancestors, merged line ranges, conflict stages | `merge-base --all`, `ls-files -u`, `write-tree` | Ambiguity, abort and resume; graph visits and line work |
 | 4 | Ref movements, packed names and tag objects | `reflog`, `show-ref -d`, `cat-file` | Shadowed names, locks, undo; bytes and lookups |

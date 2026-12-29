@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0 — 2026-12-29
+
+### Sparse index and save performance
+
+- Collapse fully skipped directories into Git tree entries with `sparse-checkout set --sparse-index DIR`. Inspect with `ls-files --sparse`. Use `set --no-sparse-index DIR` to expand the index only, or `disable` to restore files too. Split and sparse indexes are alternative layouts.
+- Validate distinct objects with up to two readers starting at 512 IDs. In a 1,000-file one-path save the median fell from 94.67 to 86.67 ms, at higher CPU cost. No blob checks, reflog syncs or recovery steps were removed.
+
+### Also included since 0.2.1
+
+- Explore stat hints, cached trees, split indexes, sparse checkout and v4 path compression. Inspect stages and flags with `ls-files -u`, `-t` and `--debug`.
+- Compare line diffs, move detection, three-way text merging, packed refs, annotated tags and reflogs with Git. Inspect local cherry-picks and linear rebases.
+- Read, write and verify self-contained packs and deltas, inspect reachability before collection, and compare commit-graph queries with full traversal. Follow the executable implementation labs.
+- Inspect context and save costs, reuse verified subtrees, and recheck explicit-path saves before publication.
+
+Back up the worktree and the entire `.cogit` directory before upgrading. Older readers may reject new layouts. Use a disposable repository for experiments; restoring an executable alone cannot undo a format change. Do not run Git pruning on cogit data.
+
 ## 0.2.1 — 2026-12-29
 
 ### Safety fixes

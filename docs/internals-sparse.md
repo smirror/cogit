@@ -22,7 +22,31 @@ cogit update-index --refresh
 test "$(cat hide/b)" = B
 ```
 
-Expect `S hide/b` and `H keep/a`. `set` accepts literal directory names, not Git's complete pattern language; only descendants are included. This implements the on-disk skip flags and file transitions, **not** a sparse directory index, Git configuration or persistent rules for future names. Native Git can read the flags and set them with `update-index --skip-worktree`. A Git command that changes the index can change the selection. Restore a full checkout before switching branches, changing skipped paths or merging. A skipped path present on disk is never a license to overwrite it.
+Expect `S hide/b` and `H keep/a`. `set` accepts literal directory names, not Git's complete pattern language; only descendants are included. The default on a flat index changes only the skip flags and working files. Neither layout installs Git configuration or persistent rules for future names. Native Git can read the flags and set them with `update-index --skip-worktree`. A Git command that changes the index can change the selection. Restore a full checkout before switching branches, changing skipped paths or merging. A skipped path present on disk is never a license to overwrite it.
+
+## Sparse index
+
+**Sparse checkout** saves worktree I/O; the index may still list a million paths you cannot see. **Sparse index** also saves index space. Instead of one skip bit per hidden file, Git can represent a completely skipped subtree by a stage-zero `040000` entry with its tree ID, a trailing slash and the skip bit. The empty mandatory `sdir` extension tells older readers not to interpret that directory as a file. This is different from [v4](internals-index.md#how-does-index-v4-compress-paths), which compresses names, and [split index](internals-split.md), which shares records across writes. v4 works with sparse entries. A split index can store skipped files but cannot also contain sparse directories; flatten it with `update-index --no-split-index` first.
+
+Continue in the disposable repository above. Predict the two listings **before** running them:
+
+```sh
+before=$(cogit write-tree)
+cogit sparse-checkout set --sparse-index keep
+cogit ls-files -ts --sparse
+test "$(cogit ls-files -t --sparse)" = $'S hide/\nH keep/a'
+test "$(cogit ls-files -t)" = $'S hide/b\nH keep/a'
+test "$before" = "$(cogit write-tree)"
+cogit sparse-checkout set --no-sparse-index keep
+test "$(cogit ls-files -t --sparse)" = "$(cogit ls-files -t)"
+test ! -e hide/b
+cogit sparse-checkout disable
+test "$(cat hide/b)" = B
+```
+
+`set` without a layout flag retains the current format. Follow [collapse, expansion and folding](../src/index/directories.rs): compare the logical entries with the saved snapshot, group sorted paths by directory and substitute the largest entirely skipped groups. Partially visible groups must be examined one level deeper. A visible sibling can force a group to expand on write. Missing trees, overlaps, bad stages or unsafe paths are errors, not invitations to rebuild from HEAD. The [collector](../src/gc/roots.rs) must keep the actual directory trees, even ones reachable only from the index. `disable` restores the full layout and the working files. Use it before moving to a reader without `sdir` support.
+
+Run `cargo test --locked --test sparse_index` to compare Git-produced and cogit-produced records, tree IDs, v4 rewrites, recovery boundaries and GC. The tests supply matching cone settings to Git: otherwise Git may expand entries itself. The [measurement](../scripts/lab_sparse_index.py) uses `python3 -B scripts/lab_sparse_index.py target/release/cogit`. With 100 visible and 100 hidden files it took 200 entries / 16,133 bytes down to 101 / 8,112. The median of nine warm `ls-files -sz` processes went **up** from 5.64 to 12.61 ms. Why? This implementation expands and verifies trees and blobs at the read boundary, even for a physical listing. The physical file scales with visible entries plus collapsed roots, but memory is still O(expanded entries and names), and reading requires the hidden object bytes. Repeated trees reuse verified ranges within one load. Generated entries are charged 64 bytes plus name length against a 128 MiB budget; this bounds amplification, not process RSS. For depth D and N paths the grouping scan takes at most O(N × D) bounded-name comparisons. A smaller index does not promise a faster listing.
 
 ## Publishing safely
 

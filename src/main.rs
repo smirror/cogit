@@ -368,6 +368,12 @@ enum Command {
 enum SparseAction {
     /// Keep the named tracked directories, hiding other clean files.
     Set {
+        /// Collapse fully skipped directories into index tree entries.
+        #[arg(long, conflicts_with = "no_sparse_index")]
+        sparse_index: bool,
+        /// Keep individual skip-worktree entries in the index.
+        #[arg(long)]
+        no_sparse_index: bool,
         #[arg(required = true)]
         directories: Vec<PathBuf>,
     },
@@ -574,11 +580,18 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         ),
         Command::SparseCheckout { action } => {
             let repo = Repository::discover(".")?;
-            let dirs = match &action {
-                SparseAction::Set { directories } => Some(directories.as_slice()),
-                SparseAction::Disable => None,
+            let (dirs, layout) = match &action {
+                SparseAction::Set {
+                    directories,
+                    sparse_index,
+                    no_sparse_index,
+                } => (
+                    Some(directories.as_slice()),
+                    (*sparse_index || *no_sparse_index).then_some(*sparse_index),
+                ),
+                SparseAction::Disable => (None, None),
             };
-            cogit::index::sparse::set(&repo, dirs)?;
+            cogit::index::sparse::set_with_index(&repo, dirs, layout)?;
             Ok(Vec::new())
         }
         Command::WriteTree { stats } => {

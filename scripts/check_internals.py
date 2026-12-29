@@ -45,8 +45,9 @@ def chapter(name, tmp):
         print(f'=== {name} example {i + 1} ===', flush=True)
         subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=work if inside else ROOT,
                        env=env, check=True)
-    if name == 'index':
-        subprocess.run(['python3', '-B', 'scripts/lab_index.py', BIN], cwd=ROOT, env=env, check=True)
+    if name in ('index', 'sparse'):
+        lab = 'lab_index.py' if name == 'index' else 'lab_sparse_index.py'
+        subprocess.run(['python3', '-B', ROOT / 'scripts' / lab, BIN], cwd=ROOT, env=env, check=True)
 
 
 def upgrade(old, tmp):

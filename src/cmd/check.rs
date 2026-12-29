@@ -66,8 +66,9 @@ pub fn check(full: bool) -> io::Result<Vec<u8>> {
             .ok_or_else(|| io::Error::other(format!("missing ref target: {name}")))?;
         todo.push((id, name.starts_with("refs/heads/").then_some("commit")));
     }
-    let entries = index::read_stages(&repo).map_err(|e| io::Error::other(format!("index: {e}")))?;
-    todo.extend(entries.values().map(|t| (t.id, Some("blob"))));
+    let (count, roots) =
+        index::for_check(&repo).map_err(|e| io::Error::other(format!("index: {e}")))?;
+    todo.extend(roots.iter().map(|t| (t.id, Some(t.mode.kind()))));
     let mut seen = BTreeMap::new();
     walk(&repo, todo, &mut seen)?;
     let reachable = seen.len();
@@ -90,9 +91,8 @@ pub fn check(full: bool) -> io::Result<Vec<u8>> {
     }
     writeln!(
         out,
-        "OK: {} objects checked, {reachable} reachable, {} index entries",
-        seen.len(),
-        entries.len()
+        "OK: {} objects checked, {reachable} reachable, {count} index entries",
+        seen.len()
     )?;
     Ok(out)
 }
