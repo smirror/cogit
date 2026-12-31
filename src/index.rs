@@ -95,7 +95,7 @@ pub fn validate_path(path: &[u8]) -> io::Result<()> {
     for part in path.split(|&b| b == b'/') {
         if part.contains(&0) || crate::repository::reserved_component(part) {
             return Err(invalid(format!(
-                "unsafe repository path: {:?}",
+                "unsafe repository path: {:?}; use a relative path without empty, dot or metadata components",
                 String::from_utf8_lossy(path)
             )));
         }
@@ -177,8 +177,10 @@ fn parse(hash: HashKind, bytes: &[u8]) -> io::Result<Parsed> {
     }
     let version = number(&bytes[4..]);
     let (data, trailer) = bytes.split_at(bytes.len() - hash.len());
+    // Git's index.skipHash writes a zero trailer. Still identify the payload
+    // by its actual digest for compare-and-swap, receipts and split links.
     let checksum = hash.digest(data);
-    if checksum.as_bytes() != trailer {
+    if checksum.as_bytes() != trailer && trailer.iter().any(|&byte| byte != 0) {
         return Err(invalid("index checksum mismatch"));
     }
     let mut parsed = Parsed {

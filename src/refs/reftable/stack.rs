@@ -128,6 +128,58 @@ impl Stack {
     }
 }
 
+// Native compactors use the existence of each .ref.lock as the exclusion
+// signal. Keep these locks until retirement, but not two descriptors per
+// layer. A cookie distinguishes replacement locks even after inode reuse.
+struct TableLock<'a> {
+    dir: &'a File,
+    name: String,
+    identity: (u64, u64),
+    cookie: [u8; 8],
+}
+
+impl<'a> TableLock<'a> {
+    fn acquire(dir: &'a File, leaf: &str) -> io::Result<Self> {
+        let mut lock = RefLock::lock_in(dir.try_clone()?, leaf, leaf)?;
+        let cookie = RandomState::new().hash_one(leaf).to_ne_bytes();
+        lock.file.write_all(&cookie)?;
+        let meta = lock.file.metadata()?;
+        let guard = Self {
+            dir,
+            name: lock.lock.clone(),
+            identity: (meta.dev(), meta.ino()),
+            cookie,
+        };
+        lock.published = true; // Transfer cleanup to the descriptor-free guard.
+        Ok(guard)
+    }
+
+    fn owns_lock(&self) -> io::Result<bool> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let mut file = File::from(openat(self.dir, self.name.as_str(), flags, Mode::empty())?);
+        let meta = file.metadata()?;
+        if !meta.is_file() || (meta.dev(), meta.ino()) != self.identity || meta.len() != 8 {
+            return Ok(false);
+        }
+        let mut cookie = [0; 8];
+        file.read_exact(&mut cookie)?;
+        let visible = rustix::fs::statat(self.dir, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+        let held = rustix::fs::fstat(&file)?;
+        Ok(cookie == self.cookie
+            && held.st_dev == visible.st_dev
+            && held.st_ino == visible.st_ino
+            && held.st_nlink == 1)
+    }
+}
+
+impl Drop for TableLock<'_> {
+    fn drop(&mut self) {
+        if self.owns_lock().unwrap_or(false) {
+            let _ = unlinkat(self.dir, self.name.as_str(), AtFlags::empty());
+        }
+    }
+}
+
 pub(in crate::refs) struct Writer<'a> {
     pub(super) repo: &'a Repository,
     pub(super) base: Stack,
@@ -222,17 +274,14 @@ impl<'a> Writer<'a> {
             return Err(invalid("invalid or oversized reftable output"));
         }
         verify.finish_snapshot()?;
-        let paths: Vec<_> = self
+        // Native Git may be compacting with only the individual table locks.
+        let dir = lock.dir.try_clone()?;
+        let retiring = self
             .base
             .names
             .lines()
             .filter(|_| compact)
-            .map(|n| format!("reftable/{n}"))
-            .collect();
-        // Native Git may be compacting with only the individual table locks.
-        let retiring = paths
-            .iter()
-            .map(|p| RefLock::lock_path(repo, p, false))
+            .map(|leaf| TableLock::acquire(&dir, leaf))
             .collect::<io::Result<Vec<_>>>()?;
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -269,9 +318,13 @@ impl<'a> Writer<'a> {
         }
         lock.commit()?;
         lock.dir.sync_all()?;
-        for ((guard, path), raw) in retiring.iter().zip(&paths).zip(&self.base.bytes) {
-            if guard.owns_lock()? && read(repo, path, raw.len())? == *raw {
-                guard.remove()?;
+        for ((guard, leaf), raw) in retiring
+            .iter()
+            .zip(self.base.names.lines())
+            .zip(&self.base.bytes)
+        {
+            if read(repo, &format!("reftable/{leaf}"), raw.len())? == *raw && guard.owns_lock()? {
+                unlinkat(&dir, leaf, AtFlags::empty())?;
             }
         }
         if compact {
@@ -300,6 +353,28 @@ pub(crate) fn init(repo: &Repository) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::repository::RefFormat;
+
+    #[test]
+    fn displaced_table_lock_blocks_publication_and_is_not_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) =
+            Repository::init_with_format(root.path(), Some(RefFormat::Reftable)).unwrap();
+        let writer = Writer::acquire(&repo).unwrap();
+        let base = &writer.base;
+        let names = base.names.clone();
+        let lock = repo
+            .git_dir()
+            .join(format!("reftable/{}.lock", names.trim_end()));
+        let (min, max) = (base.min, base.max);
+        let bytes = codec::encode(&base.records, min, max).unwrap();
+        let result = writer.publish_checked(bytes, min, max, true, |_| {
+            fs::remove_file(&lock)?;
+            fs::write(&lock, b"replaced")
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(lock).unwrap(), b"replaced");
+        assert_eq!(Stack::read(&repo).unwrap().names, names);
+    }
 
     #[test]
     fn recheck_before_rename_rejects_stale_input_and_displaced_lock() {

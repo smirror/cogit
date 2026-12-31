@@ -126,16 +126,36 @@ impl Destination {
 
     pub fn publish(
         &self,
-        stage: Staging,
+        mut stage: Staging,
         recheck: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         stage.check()?;
         sync_tree(&stage.pin, self.operation, 0)?;
+        // init created .cogit with normal mkdir permissions inside the private
+        // checkout. Reuse its masked access bits without touching process umask.
+        let mode = if self.operation == "conversion" {
+            let meta = at::statat(&stage.pin, ".cogit", AtFlags::SYMLINK_NOFOLLOW)?;
+            if FileType::from_raw_mode(meta.st_mode) != FileType::Directory {
+                return Err(invalid("expected converted repository metadata directory"));
+            }
+            Some(at::Mode::from_raw_mode(meta.st_mode & 0o777))
+        } else {
+            None
+        };
         recheck()?;
         self.parent()?;
         stage.check()?;
         publish(&self.dir, stage.path(), &self.path)?;
-        stage.keep();
+        let _ = stage.temp.take().unwrap().keep();
+        // Only the published inode may become accessible to other users.
+        if let Some(mode) = mode {
+            at::fchmod(&stage.pin, mode)
+                .map_err(io::Error::from)
+                .and_then(|()| stage.pin.sync_all())
+                .map_err(|e| io::Error::other(format!(
+                    "conversion published but permissions update failed; inspect the destination: {e}"
+                )))?;
+        }
         self.dir.sync_all().map_err(|e| {
             io::Error::other(format!(
                 "{} published but directory sync failed; inspect the destination: {e}",
@@ -206,6 +226,22 @@ fn publish(_: &File, _: &Path, _: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversion_stays_private_through_recheck() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let dest = Destination::new(source.path(), &root.path().join("out"), "conversion").unwrap();
+        let stage = dest.stage(".cogit-convert-").unwrap();
+        let path = stage.path().to_owned();
+        fs::create_dir(path.join(".cogit")).unwrap();
+        dest.publish(stage, || {
+            assert_eq!(fs::metadata(&path)?.mode() & 0o077, 0);
+            assert!(!dest.path().exists());
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn publishes_checkout_longer_than_a_single_path_argument() {

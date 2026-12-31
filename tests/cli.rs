@@ -35,7 +35,10 @@ fn help_and_invalid_commands_do_not_modify_the_work_tree() {
         assert!(help.contains("init") && help.contains("hash-object"));
         assert!(help.contains("cat-file"));
         assert!(help.contains("alias: hash") && help.contains("alias: cat"));
-        assert!(help.contains("Only listed commands are currently implemented"));
+        assert!(help.contains("multi-pack-index  "));
+        assert!(help.contains("git add -N → cogit track"));
+        assert!(help.contains("git commit -a → cogit save"));
+        assert!(help.contains("git add → cogit pick"));
     }
     for args in [
         &[][..],
@@ -167,6 +170,11 @@ fn init_cannot_redirect_writes_into_git() {
 #[test]
 fn hash_object_reads_binary_without_initialization_and_writes_only_with_write_flag() {
     let s = Sandbox::new();
+    fs::write(s.work.join("text"), "日本語のテキスト\n").unwrap();
+    assert_eq!(
+        success(s.cogit().args(["hash-object", "text"])),
+        success(s.git_raw().args(["hash-object", "--no-filters", "text"]))
+    );
     let content = [0, 0xff, b'a', 0, 0x80, b'\n'];
     fs::write(s.work.join("file"), content).unwrap();
     let expected = success(s.git_raw().args(["hash-object", "--no-filters", "file"]));

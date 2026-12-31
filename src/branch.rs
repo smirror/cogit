@@ -30,6 +30,15 @@ fn named_ref(repo: &Repository, prefix: &str, name: &str) -> io::Result<Resolved
     Ok(tip)
 }
 
+// Fail a conflicting loose spelling before recording an immutable operation.
+// Transactions check again under the locks (also for undo and redo).
+fn check_creation(repo: &Repository, tip: &ResolvedRef) -> io::Result<()> {
+    if !repo.reftable()? {
+        repo.check_ref_slot(tip.target())?;
+    }
+    Ok(())
+}
+
 pub fn create(repo: &Repository, name: &str) -> io::Result<()> {
     let ws = Workspace::begin(repo)?;
     let head = ws
@@ -43,6 +52,7 @@ pub fn create(repo: &Repository, name: &str) -> io::Result<()> {
     if named_ref(repo, TAGS, name)?.id.is_some() {
         return Err(invalid("name is already a tag"));
     }
+    check_creation(repo, &branch)?;
     let mut before = ws.head.values();
     before.extend(branch.values());
     let mut after = before.clone();
@@ -90,6 +100,7 @@ pub fn edit(repo: &Repository, name: &str, rename: Option<&str>) -> io::Result<(
         {
             return Err(invalid("destination name is already in use"));
         }
+        check_creation(repo, &dst)?;
         before.extend(dst.values());
         after.insert(dst.target().into(), Some(id.to_string()));
         if head.target() == old.target() {
@@ -169,6 +180,7 @@ fn change_tag(
         if tag.id.is_some() || branch.id.is_some() || head.target() == branch.target() {
             return Err(invalid("name already exists; choose a new tag name"));
         }
+        check_creation(repo, &tag)?;
         let (id, obj) = repo.revision(revision.unwrap_or("HEAD"))?;
         let kind = obj.kind();
         if !matches!(repo.peel(id, obj)?.1, Object::Commit(_)) {
@@ -233,6 +245,7 @@ pub fn switch(repo: &Repository, name: &str) -> io::Result<SwitchResult> {
             .head
             .id
             .ok_or_else(|| invalid("make your first save before creating a branch"))?;
+        check_creation(repo, &branch)?;
         ws.ensure_clean()?;
         // The new branch has the same tree, so no files or index need updating.
         let mut before = ws.head.values();

@@ -68,10 +68,13 @@ pub fn acquired(request: u64) -> u64 {
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        let at = now();
-        add("hold_ns", at - self.1);
-        EVENTS.lock().unwrap().insert("lock_end", at);
+        released(self.1);
     }
+}
+pub fn released(start: u64) {
+    let at = now();
+    add("hold_ns", at - start);
+    EVENTS.lock().unwrap().insert("lock_end", at);
 }
 pub fn refused(request: u64) {
     add("refused_ns", now() - request);

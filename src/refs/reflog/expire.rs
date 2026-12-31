@@ -58,6 +58,17 @@ impl Repository {
         unreachable: u64,
         apply: bool,
     ) -> io::Result<String> {
+        self.expire_plan(spec, all, unreachable, apply, true)
+    }
+
+    fn expire_plan(
+        &self,
+        spec: &str,
+        all: u64,
+        unreachable: u64,
+        apply: bool,
+        prepare: bool,
+    ) -> io::Result<String> {
         use std::fmt::Write;
         let inspection = Maintenance::inspect(self)?;
         let tables = self.reftable()?;
@@ -110,7 +121,22 @@ impl Repository {
             if tables {
                 reftable::expire(self, &inspection, &name, &data, &expired)?;
             } else {
-                rewrite::replace(self, &inspection, &name, roots, &data, &keep)?;
+                let mut names = BTreeSet::from(["packed-refs".to_owned(), name.clone()]);
+                names.extend(self.resolve_ref("HEAD")?.chain);
+                names.extend(roots);
+                // Native pack-refs prunes empty directories. Only a real rewrite
+                // needs those parents for native locks. After making them, start
+                // a fresh inspection rather than excluding subtrees from recheck.
+                let missing_parent = |n: &String| matches!(path_parent(self, n, false), Err(e) if e.kind() == ErrorKind::NotFound);
+                if prepare && names.iter().any(missing_parent) {
+                    inspection.recheck(self, &BTreeSet::new())?;
+                    for n in &names {
+                        path_parent(self, n, true)?;
+                    }
+                    drop(inspection);
+                    return self.expire_plan(spec, all, unreachable, apply, false);
+                }
+                rewrite::replace(self, &inspection, &name, &names, &data, &keep)?;
             }
         } else {
             inspection.recheck(self, &BTreeSet::new())?;

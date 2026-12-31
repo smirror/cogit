@@ -40,6 +40,24 @@ cogit save "First commit"
 cogit log --oneline
 ```
 
+Before the save, `cogit` shows which file will be included:
+
+```text
+Branch: main
+
+Tracked changes:
+  New       hello.txt
+
+Next save: current tracked contents and removals across the repository.
+```
+
+`save` prints the commit ID. `log --oneline` repeats it with the message. Your ID will differ:
+
+```text
+040c40b5bc22f5a57020097044b94cb4bd1e1956
+040c40b5bc22f5a57020097044b94cb4bd1e1956 First commit
+```
+
 `cogit config --list` shows the identity saved in `.cogit/config`. It does not change your Git settings. See [configuration](docs/config.md) for overrides and removal. The practice directory remains available for inspection; use `pwd` to find it and `cd -` to return to the source root.
 
 ### Everyday commands

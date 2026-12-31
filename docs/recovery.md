@@ -12,7 +12,7 @@ In the implementation labs, a removal first moves the working name to `.cogit/wo
 
 1. Stop Git, cogit, editors, and other writers. Back up the entire working directory **including `.cogit`** to a separate location. Keep any files created after the interruption.
 2. Preserve `.cogit/worktree-recovery` (ref values, index snapshots and affected blob IDs) or `.cogit/sparse-transition` (index checksums and paths to hide). Keep any [shared index base](internals-split.md) with its index. `status` can help you inspect the current state, but it may show a partial update.
-3. A killed process can leave `.cogit/index.lock`, `.cogit/HEAD.lock`, or a lock under `.cogit/refs/heads/` or `.cogit/refs/cogit/backup/`. Move a lock to the backup location only if you have confirmed that no writer is active and that this operation left it behind. If ownership is unclear, stop and investigate.
+3. Look under `.cogit/` for `index.lock`, `HEAD.lock`, locks under `refs/heads/`, `refs/tags/`, `refs/remotes/` or `refs/cogit/backup/`, or `reftable/tables.list.lock`. Other operations can leave `config.lock`, `reftable/*.ref.lock`, reflog locks under `logs/`, commit-graph locks under `objects/info/` or `objects/pack/multi-pack-index.lock`. Preserve these separately; a reflog lock may contain the original log. Move a worktree update lock to the backup location only if you have confirmed that no writer is active and that this operation left it behind. If ownership is unclear, stop and investigate.
 
 ## Run recovery
 

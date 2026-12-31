@@ -19,6 +19,8 @@ cargo test --locked --lib workspace::tests
 
 For another integration suite, use the filename under `tests/` without `.rs` after `--test`. For example, `tests/merge.rs` becomes `cargo test --locked --test merge`.
 
+The [Rust workflow](../.github/workflows/rust.yml) runs checks on Ubuntu and macOS. A separate Linux job builds the pinned 0.15.0 source, runs the entire course including the synthetic transfer and upgrade exercises, and [holds a real Git transaction open across a release-build save](../scripts/check_save_interop.py). A competing save must not publish. The explicit retry must follow Git's new tip.
+
 ## Find a test by feature
 
 | What do you want to check? | Tests |
@@ -59,7 +61,7 @@ These suites exercise the [local labs](internals.md) using binaries built from t
 | Can a stale graph or Bloom false positive change path history? | [graph](../tests/graph.rs) |
 | Which checkout survives a stopped cherry-pick or rebase? | [replay](../tests/replay.rs) |
 
-`python3 scripts/check_readme.py` checks local Markdown links and anchors, builds the debug CLI, and runs the README walkthroughs and the feature sequence through `check` in temporary repositories. It does **not** run the separate lab recipes. In a trusted checkout, review the shell examples, then run `python3 -B scripts/check_internals.py` for all ten chapters, or add `--only merge` for one. Use `--baseline target/internals/baseline` to include an upgrade of an automatically generated old repository (see [reference run](internals.md#reference-run)). [Cross-format tests](../tests/internals.rs) and [preservation regressions](../tests/preservation.rs) exercise combined failures. Always use disposable data for destructive cases.
+`python3 scripts/check_readme.py` checks local Markdown links and anchors, builds the debug CLI, and runs the README walkthroughs and the feature sequence through `check` in temporary repositories. It does **not** run the separate lab recipes. In a trusted checkout, review the shell examples, then run `python3 -B scripts/check_internals.py` for all 19 chapters, or add `--only merge` for one. Use `--baseline target/internals/baseline` to include an upgrade of an automatically generated old repository (see [reference run](internals.md#reference-run)). [Cross-format tests](../tests/internals.rs) and [preservation regressions](../tests/preservation.rs) exercise combined failures. Always use disposable data for destructive cases.
 
 ## How the Git comparisons work
 

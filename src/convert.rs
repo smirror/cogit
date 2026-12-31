@@ -62,6 +62,22 @@ fn populate(
     }
     let ids = objects::copy(source, target, &input.all_ids())?;
     refs::convert::copy(source, target, &ids, &paths)?;
+    let mut native = BTreeMap::new();
+    for name in ["ORIG_HEAD", "FETCH_HEAD"] {
+        if paths.contains(name) {
+            native.insert(name, File::create_new(target.git_dir().join(name))?);
+        }
+    }
+    input.native_roots(source, |name, id, suffix| {
+        let file = native
+            .get_mut(name)
+            .ok_or_else(|| invalid("missing native root"))?;
+        let mapped = ids
+            .get(&id)
+            .ok_or_else(|| invalid("unmapped native root"))?;
+        write!(file, "{mapped}")?;
+        file.write_all(suffix)
+    })?;
     let operations = paths
         .iter()
         .filter_map(|p| p.strip_prefix("operation-").map(str::to_owned))
@@ -111,5 +127,5 @@ pub fn run(source: &Repository, requested: &Path, hash: HashKind) -> io::Result<
         output.recheck(&target, &BTreeSet::new())?;
         input.recheck(source, &BTreeSet::new())
     })?;
-    Ok(format!("Converted {count} objects into {}. Source unchanged; untracked files and local settings were not copied.\n",dest.path().display()).into_bytes())
+    Ok(format!("Converted {count} objects into {}. Source unchanged; untracked files, hooks, local settings, description and commit message scratch files were not copied.\n",dest.path().display()).into_bytes())
 }

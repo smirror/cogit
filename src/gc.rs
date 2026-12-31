@@ -105,7 +105,7 @@ fn mark(repo: &Repository, files: &Inventory) -> io::Result<Plan> {
 /// the entire transaction, including the final manifest comparison.
 pub(crate) struct Maintenance {
     _objects: File,
-    workspace: File,
+    workspace: crate::workspace::Guard,
     before: Inventory,
     plan: Plan,
 }
@@ -136,6 +136,14 @@ impl Maintenance {
     /// Conversion must retain even objects GC would consider disposable.
     pub(crate) fn all_ids(&self) -> BTreeSet<ObjectId> {
         self.plan.keep.union(&self.plan.garbage).copied().collect()
+    }
+
+    pub(crate) fn native_roots(
+        &self,
+        repo: &Repository,
+        visit: impl FnMut(&str, ObjectId, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        roots::native(repo, &self.before, visit)
     }
 
     pub(crate) fn paths(&self) -> BTreeSet<String> {

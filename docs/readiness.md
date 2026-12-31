@@ -18,7 +18,7 @@
 - **Compatibility:** review the [supported subset](../README.md#compatibility), [configuration](config.md), [commands](cli.md) and [repository layout](repository.md). Keep the existing `track` / `save` and `pick` / `commit` workflows distinct. No automatic format changes on open. The new commands are experimental and need not block a stable local-only subset if explicitly excluded. No Tabula Rasa dependency.
 - **Data:** stop writers and back up the entire worktree including `.cogit`. Restore **a separate copy**, open it with the candidate, run `cogit check --full`, inspect representative files, refs and operation history and follow [recovery](recovery.md) if interrupted. The upgrade exercise checks a restored copy made by an earlier CLI. Never assume reinstalling that CLI downgrades new on-disk data. Preserve the original and its matching executable. Never run Git pruning on a CoGit store.
 - **Failures:** rerun the interrupted-write, mutation, corrupt-object, unsupported-format, ref-lock and transfer-fault tests. The checkout lab limits one process's file size and checks a failed write and successful retry. This is not a physical disk-full or power-loss test. Test disk exhaustion on an isolated bounded volume before claiming that coverage. Unresolved data loss or incompatible changes are release blockers.
-- **Platforms:** this candidate was exercised locally on macOS arm64 (Git 2.54.0, Rust 1.101.0, Python 3.15.3). Linux is an intended platform, **not verified for this candidate**. Repeat on a clean Linux checkout, including case-sensitive names. Record OS, versions, exact source revision, failures and skips. A previous tag's CI is not evidence for this build.
+- **Platforms:** require the [Linux and macOS checks](../.github/workflows/rust.yml), including case-sensitive and folding filesystems, plus the separate course job. Record OS, versions, exact source revision, failures and skips in [the release assessment](https://github.com/smirror/cogit/issues/77). A previous tag's CI is not evidence for this build.
 - **Publication:** require an agreed compatibility policy, reviewed candidate commit, [license](../LICENSE), [change notes](../CHANGELOG.md), reproducible tests, upgrade guidance and an explicit release decision. No release authorization, remote CI result or public tag for this candidate is implied by this checklist.
 
 ## Reproduce the local checks
@@ -33,6 +33,7 @@ cargo build --release --locked
 python3 scripts/check_version.py --feature-from v0.15.0 --binary target/release/cogit
 python3 scripts/check_readme.py
 python3 scripts/check_internals.py --baseline "$OLD"
+python3 scripts/check_save_interop.py target/release/cogit
 python3 scripts/check_tasks.py "$OLD"
 python3 scripts/check_tasks.py target/release/cogit
 ```

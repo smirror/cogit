@@ -13,6 +13,7 @@ use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 
 mod operations;
+mod spelling;
 pub(crate) use operations::convert::copy as copy_operations;
 use operations::Details;
 pub use operations::{context, replay, shelve, unshelve};
@@ -30,20 +31,39 @@ pub fn git_merge_pending(repo: &Repository) -> io::Result<bool> {
     }
 }
 
-/// A kernel lock is released on process exit, including an interrupted checkout.
-pub fn guard(repo: &Repository, recovering: bool) -> io::Result<File> {
+/// `flock` belongs to the open file description. A concurrent fork can keep
+/// it alive after close, even with CLOEXEC, until the child finally execs.
+/// Unlock at the transaction boundary, not at the last incidental close.
+#[derive(Debug)]
+pub struct Guard(File);
+
+impl std::ops::Deref for Guard {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
+pub fn guard(repo: &Repository, recovering: bool) -> io::Result<Guard> {
     guard_inner(repo, recovering, None)
 }
 
 /// Allows the conflict handler to inspect physical stages before opening a workspace.
-pub fn merge_guard(repo: &Repository) -> io::Result<File> {
+pub fn merge_guard(repo: &Repository) -> io::Result<Guard> {
     guard_inner(repo, false, Some("merge-state"))
 }
 
-fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> io::Result<File> {
+fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> io::Result<Guard> {
     let dir = File::open(repo.git_dir())?;
     flock(&dir, FlockOperation::NonBlockingLockExclusive)
         .map_err(|e| io::Error::other(format!("workspace busy; retry later: {e}")))?;
+    let guard = Guard(dir);
     match fs::symlink_metadata(repo.git_dir().join(work::CAPTURE)) {
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         Err(e) => return Err(e),
@@ -83,12 +103,12 @@ fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> i
             }
         }
     }
-    Ok(dir)
+    Ok(guard)
 }
 
 pub struct Workspace<'a> {
     repo: &'a Repository,
-    _guard: File,
+    _guard: Guard,
     lock: IndexLock<'a>,
     pub head: ResolvedRef,
     pub index: Snapshot,
@@ -127,7 +147,7 @@ impl<'a> Workspace<'a> {
 
     /// Release the stage-zero index lock, but keep writers excluded while
     /// the conflict handler replaces physical index stages.
-    pub fn into_merge_guard(self) -> File {
+    pub fn into_merge_guard(self) -> Guard {
         self._guard
     }
 
@@ -137,7 +157,7 @@ impl<'a> Workspace<'a> {
         Self::guarded(repo, merge_guard(repo)?)
     }
 
-    fn guarded(repo: &'a Repository, guard: File) -> io::Result<Self> {
+    fn guarded(repo: &'a Repository, guard: Guard) -> io::Result<Self> {
         let lock = IndexLock::acquire(repo)?;
         Ok(Self {
             repo,
@@ -530,6 +550,9 @@ impl Journal {
                 work::validate_target(path)?;
             }
         }
+        if !self.to.is_empty() {
+            spelling::check(repo, &self.new, &self.to)?;
+        }
         for file in self.from.values().chain(self.to.values()) {
             repo.objects().read_blob(&file.id)?;
         }
@@ -730,6 +753,23 @@ pub fn recover(repo: &Repository) -> io::Result<&'static str> {
 mod tests {
     use super::*;
     use crate::object::{blob::Blob, tree::Mode};
+
+    #[test]
+    fn inherited_descriptor_must_not_extend_the_workspace_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(root.path()).unwrap();
+        let held = guard(&repo, false).unwrap();
+        // dup and fork share the same open file description. Keep a duplicate
+        // alive to model a sibling test's child between fork and exec.
+        let inherited = held.try_clone().unwrap();
+        assert!(guard(&repo, false).is_err());
+        drop(held);
+        let next = guard(&repo, false).unwrap();
+        drop(inherited);
+        assert!(guard(&repo, false).is_err());
+        drop(next);
+        Workspace::begin(&repo).unwrap();
+    }
 
     fn plan(repo: &Repository) -> Journal {
         let entry = |text: &[u8]| Tracked {
