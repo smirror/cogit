@@ -10,6 +10,7 @@ These guides follow the local Rust checkout. Check the [changelog](../CHANGELOG.
 - **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md) and [editing the last local save](editing-saves.md).
 - **Keep work safe:** [Move and restore files](restore.md), [undo and shelve](operations.md), or [check repository integrity](check.md).
 - **Set up the CLI:** [Identity scopes](config.md), [help, compatibility and completions](cli.md).
+- **Plan an upgrade:** Check the [draft compatibility contract](compatibility.md) and [evidence by source version](compatibility.md#upgrade-evidence-by-source-version) before writing to a copy.
 - **Follow the project:** [Roadmap and maintenance](roadmap.md) · [Changelog](../CHANGELOG.md).
 
 ## Set up a practice directory

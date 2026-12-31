@@ -47,6 +47,8 @@ Run the [test suites](testing.md) and the upgrade lab against a saved copy of th
 
 ## Maintenance policy
 
+The [draft compatibility contract](compatibility.md) separates proposed 1.x behavior from experiments. Check the [copy and rollback procedure](compatibility.md#rehearse-on-a-copy) before testing a new version.
+
 Use the latest published version in a practice repository. Older tags remain
 available for study; fixes target `main` and ship under a new version. We keep
 `track` / `forget` / `save` and the [compatibility commands](cli.md) working.

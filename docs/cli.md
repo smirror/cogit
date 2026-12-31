@@ -51,6 +51,8 @@ See the [transfer and recovery exercise](internals-transfer.md) and [CLI study](
 
 ## Compatibility
 
+For the proposed [exit codes and output rules](compatibility.md#process-and-configuration), distinguish a parser error from a refusal after work has started. A nonzero exit does not prove that nothing was written.
+
 Use `track`, `forget` and `save` for everyday work. Older `pick` (`add`),
 `unpick` and `commit` remain accepted but hidden from the main list. Their
 explicit staging semantics are unchanged: `commit` uses the index and `save`

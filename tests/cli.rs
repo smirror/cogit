@@ -4,6 +4,18 @@ use common::{failure, success, success_with_input, Sandbox};
 use std::fs;
 
 #[test]
+fn usage_and_repository_errors_have_distinct_exit_codes() {
+    let s = Sandbox::new();
+    for (command, code) in [("no-such-command", 2), ("status", 1)] {
+        let result = s.cogit().arg(command).output().unwrap();
+        assert_eq!(result.status.code(), Some(code), "{command}");
+        assert!(result.stdout.is_empty());
+        assert!(!result.stderr.is_empty());
+    }
+    assert_eq!(fs::read_dir(&s.work).unwrap().count(), 0);
+}
+
+#[test]
 fn grouped_help_and_completion_scripts_work_without_a_repository() {
     let s = Sandbox::new();
     let help = String::from_utf8(success(s.cogit().arg("--help"))).unwrap();
