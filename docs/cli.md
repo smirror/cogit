@@ -1,7 +1,7 @@
 # Command line and completion
 
 `cogit` without arguments suggests next steps. `cogit --help` groups commands
-by daily work, learning Git storage, and maintenance. `cogit help restore` and
+by daily work, learning Git storage, local transfers and maintenance. `cogit help restore` and
 `cogit restore --help` describe the same options. Errors go to standard error
 and return a nonzero status. If a file is in the way, move it aside, inspect
 `cogit status` and retry; do not delete an unfamiliar lock or journal.
@@ -35,7 +35,7 @@ autoload -Uz compinit && compinit -D
 source <(cogit completions zsh)
 ```
 
-Type `cogit uns` and press Tab. For persistent completion, place the generated
+Type `cogit uns` and press Tab to see the choices `unsave` and `unshelve` (press Tab again if needed). For persistent completion, place the generated
 script in your shell's own completion directory (`_cogit` on Zsh's `fpath`)
 and regenerate it after an upgrade. cogit never edits startup files.
 

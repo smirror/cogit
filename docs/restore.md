@@ -2,7 +2,7 @@
 
 [Feature guides](README.md) · Step 9 · [Previous: Merge](merge.md) · [Interrupted update?](recovery.md)
 
-`cogit restore <path>` copies one file **from the index to the worktree**. It does not move HEAD, unstage a change, or remove untracked files. This is different from [recovering an interrupted operation](recovery.md).
+`cogit restore <path>` copies one file **from the index to the worktree**. It does not move HEAD, unstage a change, or remove untracked files. A new [registration](tracking.md) alone has no contents to restore. If you lose the file before its first pick or save, recover the bytes from a separate copy.
 
 If `.cogit/index` itself is missing and HEAD has saved files, stop. Restore the
 complete index from a verified backup before any working-copy update. Include

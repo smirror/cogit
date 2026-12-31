@@ -12,17 +12,19 @@ cogit ls-files --stage
 cogit hash note
 test "$(git --git-dir=.cogit show HEAD:note)" = A
 test "$(cat note)" = B
+cogit diff main --name-status
+git --git-dir=.cogit --work-tree=. diff main --name-status
 second=$(cogit save 'record B')
 cogit status
 ```
 
-After `save`, `st` shows ` M note`. Compare the blob ID in `ls-tree HEAD` with the one in `ls-files --stage`: both still describe `A`. The ID from `hash note` describes `B`. After the second commit, all three versions agree and `status` prints nothing.
+The shell captures the two commit IDs in `$first` and `$second` for [History](history.md). After the first `save`, `st` shows ` M note`. Compare the blob ID in `ls-tree HEAD` with the one in `ls-files --stage`: both still describe `A`. The ID from `hash note` describes `B`. Now `main` exists: both path summaries report `M` for `note` because the file still differs from the saved tree. After the second commit, all three versions agree and `status` prints nothing.
 
 To inspect the result, use [show](history.md#inspect-one-save). To correct or undo an unpublished save, see [amend and unsave](editing-saves.md).
 
 ## Identity and errors
 
-Set `user.name` and `user.email` once with [cogit config](config.md), as in the [repository exercise](repository.md). The environment variables `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` override individual fields. A missing identity, blank message, or unchanged snapshot prevents a normal commit. If the branch changed while the commit was being written, inspect [history](history.md) before retrying.
+The [repository exercise](repository.md) set a local identity. Check [identity precedence](config.md#which-identity-is-recorded) if the recorded author or committer differs from it. A missing identity, blank message, or unchanged snapshot prevents a normal commit. If the branch changed while the commit was being written, inspect [history](history.md) before retrying.
 
 Optional `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` accept RFC 3339 or `@seconds ±HHMM`, for example `@1700000000 +0530`. The default is the current time in UTC. Precision is one second; leap seconds are rejected.
 

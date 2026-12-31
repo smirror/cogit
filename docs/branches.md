@@ -15,7 +15,7 @@ test ! -e extra
 cogit branch
 ```
 
-The first listing marks `topic` with `*`, the second marks `main`. The file `extra` disappears when you return to `main` because only `topic` tracks it. The commit is still available through `cogit log topic`.
+The first switch makes HEAD name `topic`, but both branches initially point to the same commit. Saving `extra` then advances `topic` alone. The first listing marks `topic` with `*`, the second marks `main`. The file `extra` disappears when you return to `main` because only `topic` tracks it. The commit is still available through `cogit log topic`.
 
 ## Before switching
 

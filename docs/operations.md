@@ -4,7 +4,7 @@
 
 Run `cogit context` once to see the current ref and commit, its parents, the
 last three **applied** local operations, the proposed undo, and working changes.
-For example, in a clean practice repository with a tracked `note`:
+The three examples below are independent. For this one, start on `main` with a clean, saved `note` and no `review` branch or shelf:
 
 ```sh
 printf 'draft\n' >> note
@@ -33,6 +33,8 @@ It combines information previously spread across `status`, `log` and
 `undo --preview`, plus recent operations not shown by those three commands.
 
 ## Preview and replay
+
+Start just after a local save on `main`. Undo should move the tip back and leave the working bytes alone. Compare the original commit ID with the tip after redo.
 
 ```sh
 cogit undo --preview
@@ -64,6 +66,8 @@ while another writer might be active.
   clears redo. Never rewrite a branch that others rely on.
 
 ## Set work aside
+
+Start on `main` with a saved `note`, an unsaved edit to it and an empty shelf. Unlike the first example, you will shelve **before** switching to `review`.
 
 ```sh
 cogit shelve

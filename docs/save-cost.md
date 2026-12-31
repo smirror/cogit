@@ -199,6 +199,7 @@ publishing, both versions rejected the competitor. A writer must still serialize
 index/ref/journal/cursor publication. The [recovery guide](recovery.md) applies
 if interrupted. The [race harness](../scripts/save_cost/races.py) exercises
 termination after journaling, index publication and ref publication, a real per-process
-file-size limit, missing index, invalid unrelated objects and late file/ref
-changes. Not tested: physical power loss, actual disk exhaustion, hostile object
+file-size limit, a missing index and late file/ref changes. The
+[incremental save tests](../tests/incremental.rs) also check that a corrupt
+unrelated object blocks a save. Not tested: physical power loss, actual disk exhaustion, hostile object
 replacement during a single verification, other hardware or a cold disk cache.
