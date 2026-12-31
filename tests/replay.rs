@@ -52,6 +52,44 @@ fn replay(mut cmd: Command, args: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn already_applied_patch_reports_empty_commit_and_keeps_machine_output() {
+    for command in ["cherry-pick", "rebase"] {
+        let s = Sandbox::new();
+        success(s.cogit().arg("init"));
+        let save = |text: &str, message: &str| {
+            fs::write(s.work.join("note"), text).unwrap();
+            success(s.cogit().args(["track", "note"]));
+            success(s.cogit().args(["save", message]));
+            head(&s)
+        };
+        save("a", "root");
+        success(s.cogit().args(["branch", "topic"]));
+        let main = save("b", "upstream");
+        success(s.cogit().args(["switch", "topic"]));
+        let patch = save("b", "local");
+        if command == "cherry-pick" {
+            success(s.cogit().args(["switch", "main"]));
+        }
+        let target = if command == "cherry-pick" {
+            "topic"
+        } else {
+            "main"
+        };
+        let out = s.cogit().args([command, target]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("empty commit") && err.contains(&patch),
+            "{command}: {err}"
+        );
+        assert_eq!(out.stdout, format!("{}\n", head(&s)).as_bytes());
+        assert_eq!(git(&s, &["rev-parse", "HEAD^"]), main);
+        assert_eq!(git(&s, &["show", "-s", "--format=%s"]), "local");
+        assert!(success(s.git().args(["diff", "HEAD^", "HEAD"])).is_empty());
+    }
+}
+
+#[test]
 fn clean_replays_match_native_git_and_undo_as_one_operation() {
     for args in [["cherry-pick", "topic"], ["rebase", "main"]] {
         let c = Sandbox::new();

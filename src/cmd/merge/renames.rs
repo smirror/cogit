@@ -3,6 +3,7 @@
 use super::lines;
 use cogit::delta_diff;
 use cogit::index::{self, Snapshot, Stages};
+use cogit::object::blob::Blob;
 use cogit::repository::Repository;
 use std::{collections::BTreeMap, io};
 
@@ -15,9 +16,15 @@ pub fn merge_snapshots(
     theirs: &Snapshot,
 ) -> io::Result<Stages> {
     let store = repo.objects();
+    let empty = Blob::new(Vec::new()).object_id_for(repo.hash_kind());
     let mut moves = BTreeMap::<_, [Option<&[u8]>; 2]>::new();
     for (i, side) in [ours, theirs].into_iter().enumerate() {
         for change in delta_diff::renames(base, side, |_, f| store.read_blob(&f.id))? {
+            // An empty blob gives no evidence of identity. Keep the deletion
+            // and addition independent so edits conflict at the original name.
+            if base[change.from].id == empty {
+                continue;
+            }
             moves.entry(change.from).or_default()[i] = Some(change.to);
         }
     }

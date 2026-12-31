@@ -32,6 +32,9 @@ The first listing marks `topic` with `*`, the second marks `main`. The file `ext
 needed. `cogit branch -d review` requires that you switch away first and that
 the tip be reachable from HEAD, including through a second parent. There is no
 force delete. Rename and delete use exact names and respect ref locks.
+With files refs, a rename carries the old branch's reflog to the new name and
+adds a rename entry. It refuses to overwrite an existing destination log.
+A late interruption can leave both copies; preserve them for inspection.
 
 `cogit tag baseline` creates a lightweight ref to HEAD; `cogit tag baseline main` instead names the current tip of `main`. Saving does not move a tag. In the local [refs lab](internals-refs.md), `cogit tag -a release -m 'First build'` stores a separate tag object with the committer identity and message. `-m` implies `-a`. Compare `cogit cat -p release` with `cogit cat -p 'release^{commit}'` to see the two objects. cogit does not sign tags or verify signatures.
 

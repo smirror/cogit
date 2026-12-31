@@ -8,7 +8,7 @@ use crate::repository::Repository;
 use crate::snapshot::MAX_DEPTH;
 use rustix::fs::{self as at, AtFlags, Dir, FileType, OFlags};
 use rustix::io::Errno;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
@@ -179,6 +179,48 @@ pub fn file(repo: &Repository, path: &[u8]) -> io::Result<Option<(Tracked, Blob)
     }
 }
 
+pub(crate) fn alias(path: &[u8]) -> io::Error {
+    invalid(format!(
+        "tracked name {:?} aliases a different worktree spelling; forget the old name before tracking the new one",
+        String::from_utf8_lossy(path)
+    ))
+}
+
+/// A selective save must not walk unrelated subtrees. For files actually
+/// opened, check each component against the names returned by its parent.
+#[derive(Default)]
+pub(crate) struct Spellings(BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>);
+
+impl Spellings {
+    pub fn check(&mut self, repo: &Repository, mut path: &[u8]) -> io::Result<()> {
+        loop {
+            let split = path.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+            let (prefix, name) = path.split_at(split);
+            if let Some(names) = self.0.get(prefix) {
+                // A previous check already verified this directory's ancestors.
+                return if names.contains(name) {
+                    Ok(())
+                } else {
+                    Err(alias(path))
+                };
+            }
+            let (dir, _) = parent(repo, path, false)?;
+            let mut names = BTreeSet::new();
+            for entry in Dir::read_from(&dir)? {
+                names.insert(entry?.file_name().to_bytes().to_vec());
+            }
+            if !names.contains(name) {
+                return Err(alias(path));
+            }
+            self.0.insert(prefix.to_vec(), names);
+            if split == 0 {
+                return Ok(());
+            }
+            path = &prefix[..split - 1];
+        }
+    }
+}
+
 /// Lookup can succeed for two index names that alias one directory entry.
 /// Compare the actual directory spellings before removing any tracked name.
 pub(crate) fn check_names(repo: &Repository, files: &Snapshot) -> io::Result<()> {
@@ -251,10 +293,54 @@ pub fn create(repo: &Repository, path: &[u8], entry: Tracked) -> io::Result<()> 
 /// Return all leaf paths, including symlinks as opaque names. Never recurse into metadata.
 pub fn paths(repo: &Repository) -> io::Result<BTreeSet<Vec<u8>>> {
     let mut names = BTreeSet::new();
-    walk(root(repo)?, &[], 0, &mut names)?;
+    walk(root(repo)?, &[], 0, &mut names, &|_, _| Ok(true))?;
     Ok(names)
 }
-fn walk(dir: File, prefix: &[u8], depth: usize, names: &mut BTreeSet<Vec<u8>>) -> io::Result<()> {
+
+/// Track and pick must not flatten another checkout into this repository.
+/// Do not just omit its files: pick could stage deletions of existing entries.
+pub(crate) fn staging_paths(
+    repo: &Repository,
+    selected: &[Vec<u8>],
+    index: &Snapshot,
+    ignore: &Ignore,
+) -> io::Result<BTreeSet<Vec<u8>>> {
+    let mut names = BTreeSet::new();
+    let enter = |dir: &File, path: &[u8]| {
+        if !selected.iter().any(|p| within(path, p) || within(p, path)) {
+            return Ok(true);
+        }
+        // A linked checkout has a .git file, not a directory. Never follow it.
+        for marker in [".git", ".cogit"] {
+            match at::statat(dir, marker, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => continue,
+                Err(e) => return Err(e.into()),
+                Ok(_) => {
+                    let mut prefix = path.to_vec();
+                    prefix.push(b'/');
+                    if ignore.matches(&prefix) && !index.keys().any(|p| p.starts_with(&prefix)) {
+                        return Ok(false);
+                    }
+                    return Err(invalid(format!(
+                        "nested repository at {:?}; select files outside it or ignore the untracked directory",
+                        String::from_utf8_lossy(path)
+                    )));
+                }
+            }
+        }
+        Ok(true)
+    };
+    walk(root(repo)?, &[], 0, &mut names, &enter)?;
+    Ok(names)
+}
+
+fn walk(
+    dir: File,
+    prefix: &[u8],
+    depth: usize,
+    names: &mut BTreeSet<Vec<u8>>,
+    enter: &impl Fn(&File, &[u8]) -> io::Result<bool>,
+) -> io::Result<()> {
     if depth >= MAX_DEPTH {
         return Err(invalid("directory nesting limit exceeded"));
     }
@@ -268,9 +354,11 @@ fn walk(dir: File, prefix: &[u8], depth: usize, names: &mut BTreeSet<Vec<u8>>) -
         path.extend(name);
         let stat = at::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-            let sub = at::openat(&dir, name, READ | OFlags::DIRECTORY, at::Mode::empty())?;
-            path.push(b'/');
-            walk(sub.into(), &path, depth + 1, names)?;
+            let sub = at::openat(&dir, name, READ | OFlags::DIRECTORY, at::Mode::empty())?.into();
+            if enter(&sub, &path)? {
+                path.push(b'/');
+                walk(sub, &path, depth + 1, names, enter)?;
+            }
         } else {
             names.insert(path);
         }

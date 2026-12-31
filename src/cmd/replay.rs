@@ -13,7 +13,7 @@ use interactive::{Options, Phase, Step};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 
 const STATE: &str = "replay-state";
@@ -204,6 +204,15 @@ fn resolve(
     Ok(Ok(resolved))
 }
 
+// Keep the existing history policy and the single-ID stdout contract. This
+// commit can still be private if a later step conflicts or the user aborts.
+fn report_empty(action: &str, patch: &str, result: ObjectId) {
+    let _ = writeln!(
+        io::stderr(),
+        "cogit: {action}: {patch} produced an empty commit ({result}) in the replay plan"
+    );
+}
+
 impl Plan {
     /// Replay as far as the next edit or conflict without touching the checkout.
     fn apply(
@@ -247,13 +256,18 @@ impl Plan {
                 }
             };
             let tree = snapshot::write_tree(repo, &files)?;
-            let (parents, source) = match step {
+            let (parents, source, empty) = match step {
                 Step::Edit(_) => return self.stop_edit(repo, tree).map(Some),
                 Step::Fixup(_) => {
                     let previous = commit(repo, parent)?;
-                    (previous.parents().to_vec(), previous)
+                    // A fixup replaces the preceding commit, not its child.
+                    let empty = match previous.parents().first() {
+                        Some(id) => commit(repo, *id)?.tree() == tree,
+                        None => files.is_empty(),
+                    };
+                    (previous.parents().to_vec(), previous, empty)
                 }
-                Step::Pick(_) => (vec![parent], patch),
+                Step::Pick(_) => (vec![parent], patch, files == ours),
             };
             let next = Commit::new(
                 tree,
@@ -263,6 +277,9 @@ impl Plan {
                 source.message().to_vec(),
             )?;
             parent = repo.objects().write(&Object::Commit(next))?;
+            if empty {
+                report_empty(action, step.id(), parent);
+            }
             self.parent = parent.to_string();
             self.pending.pop();
             // Checkpoint explicit choices before attempting the following patch.

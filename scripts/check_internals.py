@@ -7,12 +7,13 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / 'target/release/cogit'
-CHAPTERS = ['index', 'split', 'sparse', 'diff', 'blame', 'merge', 'refs', 'expiry', 'reftable', 'pack', 'midx', 'gc', 'graph', 'replay', 'interactive', 'hash', 'convert']
+CHAPTERS = ['course', 'index', 'split', 'sparse', 'diff', 'blame', 'merge', 'refs', 'expiry', 'reftable', 'pack', 'midx', 'gc', 'graph', 'replay', 'interactive', 'hash', 'convert', 'transfer']
 
 
 def environment(tmp):
@@ -35,13 +36,14 @@ def chapter(name, tmp):
     env = environment(tmp)
     work = tmp / 'work'
     work.mkdir()
-    doc = (ROOT / 'docs' / f'internals-{name}.md').read_text()
+    guide = 'course.md' if name == 'course' else f'internals-{name}.md'
+    doc = (ROOT / 'docs' / guide).read_text()
     blocks = re.findall(r'^```sh\n(.*?)^```$', doc, re.M | re.S)
     assert blocks, name
     if name in ('index', 'sparse', 'merge', 'pack'):
         subprocess.run([BIN, 'init'], cwd=work, env=env, check=True)
     for i, script in enumerate(blocks):
-        inside = name in ('index', 'sparse', 'blame', 'merge', 'interactive', 'expiry', 'reftable', 'hash', 'convert') or (
+        inside = name in ('course', 'index', 'sparse', 'blame', 'merge', 'interactive', 'expiry', 'reftable', 'hash', 'convert', 'transfer') or (
             name in ('pack', 'midx') and i == 0)
         cwd = work if inside else ROOT
         if name == 'merge' and script.startswith('cogit init\n'):
@@ -52,8 +54,8 @@ def chapter(name, tmp):
         print(f'=== {name} example {i + 1} ===', flush=True)
         subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=cwd,
                        env=env, check=True)
-    if name in ('index', 'sparse'):
-        lab = 'lab_index.py' if name == 'index' else 'lab_sparse_index.py'
+    if name in ('index', 'sparse', 'transfer'):
+        lab = {'index': 'lab_index.py', 'sparse': 'lab_sparse_index.py', 'transfer': 'lab_transfer.py'}[name]
         subprocess.run(['python3', '-B', ROOT / 'scripts' / lab, BIN], cwd=ROOT, env=env, check=True)
 
 
@@ -72,6 +74,10 @@ def upgrade(old, tmp):
     tip = run(old, 'save', 'base')
     path.write_bytes(b'private\n')
     run(old, 'shelve')
+    # Open a restored copy, not the only copy of the older repository.
+    original = work
+    work = shutil.copytree(original, tmp / 'restored')
+    path = work / 'a'
     assert run(BIN, 'rev-parse', 'HEAD') == tip
     run(BIN, 'update-index', '--refresh')
     run(BIN, 'update-index', '--split-index')
@@ -85,7 +91,12 @@ def upgrade(old, tmp):
     assert path.read_bytes() == b'private\n'
     run(BIN, 'check', '--full')
     run('git', '--git-dir=.cogit', '--work-tree=.', 'fsck', '--strict')
+    work = original
+    assert run(old, 'rev-parse', 'HEAD') == tip
+    run(old, 'unshelve')
+    assert (original / 'a').read_bytes() == b'private\n'
     print('Old shelf, split index, packed refs, collection, undo/redo and Git fsck: OK', flush=True)
+    print('Restored copy upgraded; original still opens with', run(old, '--version').decode(), flush=True)
 
 
 def main():

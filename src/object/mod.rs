@@ -70,7 +70,7 @@ impl Object {
         Ok(())
     }
 
-    fn decode(mut raw: Vec<u8>, hash: HashKind) -> io::Result<Self> {
+    pub(crate) fn decode(mut raw: Vec<u8>, hash: HashKind) -> io::Result<Self> {
         let end = raw
             .iter()
             .position(|&c| c == 0)

@@ -39,6 +39,16 @@ Type `cogit uns` and press Tab. For persistent completion, place the generated
 script in your shell's own completion directory (`_cogit` on Zsh's `fpath`)
 and regenerate it after an upgrade. cogit never edits startup files.
 
+## Which repository changes?
+
+Only use trusted, local, bare Git practice peers. Specify a filesystem path on each call, not a URL. The peer can run its own hooks.
+
+- `ls-remote PATH` reads HEAD and branches. `clone PATH NEW [--branch NAME]` makes one checkout in a directory that does not yet exist.
+- `fetch PATH NAME` updates `refs/remotes/origin/NAME`, not your branch. Inspect it with `show refs/remotes/origin/NAME` before deciding how to integrate.
+- `push PATH NAME` asks the peer to create or fast-forward its branch `NAME` to your **current** local tip. No force, deletion or automatic retry. Check `ls-remote` if the outcome is unknown.
+
+See the [transfer and recovery exercise](internals-transfer.md) and [CLI study](usability.md).
+
 ## Compatibility
 
 Use `track`, `forget` and `save` for everyday work. Older `pick` (`add`),
@@ -46,4 +56,13 @@ Use `track`, `forget` and `save` for everyday work. Older `pick` (`add`),
 explicit staging semantics are unchanged: `commit` uses the index and `save`
 respects real picks. Use `diff --cached` (`--staged`) to inspect them. Neither
 new global settings nor local operations migrate an existing repository.
+If Git started a merge in `.cogit`, finish or abort it with Git before using
+`save` or `shelve`, even if all conflicts are resolved. At the repository root,
+inspect `git --git-dir=.cogit --work-tree=. status` first.
+
+`track` and `pick` refuse to import a nested checkout. Select other files
+or ignore the untracked directory. On a case-insensitive filesystem, if a
+tracked file was renamed only by case, review any picks, then `forget` the
+old spelling and `track` the new one before saving.
+
 See [staging](staging.md), [identity](config.md) and [undo](operations.md).

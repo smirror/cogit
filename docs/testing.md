@@ -38,6 +38,8 @@ For another integration suite, use the filename under `tests/` without `.rs` aft
 | Inspecting a save, rewriting a local tip, preserving files and backup refs | [Show, amend and unsave](../tests/save_history.rs) |
 | History traversal and concurrent ref updates | [History](../tests/history.rs), [refs](../tests/refs.rs) |
 | Switching, restoring files and refusing unsafe merges | [Branches](../tests/branches.rs), [merges](../tests/merge.rs) |
+| Real local Git transfers, preservation, rejection and explicit retry | [Matrix](../tests/local_transfer.rs), [boundaries](../tests/transfer_boundaries.rs), [fault lab](../scripts/lab_transfer.py) |
+| Overview, context and actual saved bytes | [Guidance tests](../tests/ux_guidance.rs), [five scripted tasks](../scripts/check_tasks.py), [separate human study](usability.md) |
 | Interrupted writes and recovery before or after HEAD moves | [Workspace unit tests](../src/workspace.rs) |
 | Alternating Git and cogit writes, missing objects and `git fsck` | [Interoperability](../tests/interop.rs) |
 

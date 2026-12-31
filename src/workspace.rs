@@ -20,6 +20,16 @@ pub use operations::{context, replay, shelve, unshelve};
 const JOURNAL: &str = "worktree-recovery";
 const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";
 
+/// A clean stage-zero index does not mean that a native merge is finished.
+/// MERGE_HEAD still supplies the additional parents for Git's eventual commit.
+pub fn git_merge_pending(repo: &Repository) -> io::Result<bool> {
+    match fs::symlink_metadata(repo.git_dir().join("MERGE_HEAD")) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// A kernel lock is released on process exit, including an interrupted checkout.
 pub fn guard(repo: &Repository, recovering: bool) -> io::Result<File> {
     guard_inner(repo, recovering, None)
@@ -43,6 +53,11 @@ fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> i
             ))
         }
     }
+    if git_merge_pending(repo)? {
+        return Err(invalid(
+            "unfinished Git merge (MERGE_HEAD); finish or abort it with Git using --git-dir=.cogit --work-tree=.",
+        ));
+    }
     if !recovering {
         for state in ["merge-state", "replay-state"] {
             if resuming == Some(state) {
@@ -52,9 +67,11 @@ fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> i
                 Err(e) if e.kind() == ErrorKind::NotFound => (),
                 Err(e) => return Err(e),
                 Ok(_) => {
-                    return Err(invalid(
-                        "unfinished merge, cherry-pick or rebase; use --continue or --abort",
-                    ))
+                    return Err(invalid(if state == "merge-state" {
+                        "unfinished merge; inspect 'cogit ls-files -u' and 'cogit merge --help' before --continue or --abort"
+                    } else {
+                        "unfinished cherry-pick or rebase; review the command you started before --continue or --abort"
+                    }))
                 }
             }
         }

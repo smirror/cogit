@@ -389,3 +389,42 @@ fn continuation_rechecks_both_tips_locks_and_late_worktree_edits() {
     assert_eq!(fs::read(s.work.join("f")).unwrap(), b"late edit");
     assert_eq!(git(&s, &["show", ":f"]), "ours");
 }
+
+#[test]
+fn repeated_lines_cannot_supply_a_false_separator() {
+    // Either removing or inserting an `a` could touch the changed first line.
+    for ours in [b"a\na\n".as_slice(), b"a\na\na\na\n"] {
+        let s = diverge(
+            &[("note", b"a\na\na\n")],
+            &[("note", ours)],
+            &[("note", b"X\na\na\n")],
+        );
+        start_conflict(&s);
+        assert_eq!(git(&s, &["ls-files", "-u"]).lines().count(), 3);
+    }
+}
+
+#[test]
+fn repeated_lines_away_from_the_other_edit_still_merge() {
+    let s = diverge(
+        &[("note", b"a\na\na\nsep\nend\n")],
+        &[("note", b"a\na\nsep\nend\n")],
+        &[("note", b"a\na\na\nsep\nEND\n")],
+    );
+    success(s.cogit().args(LINES));
+    assert_eq!(fs::read(s.work.join("note")).unwrap(), b"a\na\nsep\nEND\n");
+}
+
+#[test]
+fn large_insertions_share_one_anchor_budget() {
+    // Each insertion needs about 2.25 million cells, below the limit alone.
+    let base = "a\n".repeat(1500);
+    let ours = format!("{base}{}", "x\n".repeat(1500));
+    let theirs = format!("{}{base}", "y\n".repeat(1500));
+    let s = diverge(
+        &[("note", base.as_bytes())],
+        &[("note", ours.as_bytes())],
+        &[("note", theirs.as_bytes())],
+    );
+    start_conflict(&s);
+}

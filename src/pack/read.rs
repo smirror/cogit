@@ -5,7 +5,7 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::io::{self, Write};
 
-const MAX_DEPTH: usize = 64;
+pub(super) const MAX_DEPTH: usize = 64;
 
 struct Entry {
     row: Row,
@@ -32,6 +32,15 @@ pub(super) struct Pack {
 // The next indexed offset (or trailer) gives an exact compressed length.
 // EOF without StreamEnd is not success, even if all expected bytes appeared.
 fn inflate(input: &[u8], size: usize) -> io::Result<Vec<u8>> {
+    let mut rest = input;
+    let out = inflate_one(&mut rest, size)?;
+    if !rest.is_empty() {
+        return Err(invalid("pack entry length mismatch"));
+    }
+    Ok(out)
+}
+
+pub(super) fn inflate_one(input: &mut &[u8], size: usize) -> io::Result<Vec<u8>> {
     let mut z = Decompress::new(true);
     let mut out = Vec::new();
     let mut chunk = [0; 32768];
@@ -49,9 +58,10 @@ fn inflate(input: &[u8], size: usize) -> io::Result<Vec<u8>> {
         }
         out.extend_from_slice(&chunk[..produced]);
         if status == Status::StreamEnd {
-            if out.len() != size || z.total_in() as usize != input.len() {
+            if out.len() != size {
                 return Err(invalid("pack entry length mismatch"));
             }
+            *input = &input[z.total_in() as usize..];
             return Ok(out);
         }
         if produced == 0 && consumed == z.total_in() as usize {
@@ -60,7 +70,17 @@ fn inflate(input: &[u8], size: usize) -> io::Result<Vec<u8>> {
     }
 }
 
-fn distance(input: &mut &[u8], offset: usize) -> io::Result<usize> {
+pub(super) fn header(input: &mut &[u8]) -> io::Result<(u8, usize)> {
+    let first = byte(input)?;
+    let kind = (first >> 4) & 7;
+    let mut size = (first & 15) as usize;
+    if first >= 128 {
+        size = delta::size(input, size, 4)?;
+    }
+    Ok((kind, size))
+}
+
+pub(super) fn distance(input: &mut &[u8], offset: usize) -> io::Result<usize> {
     let n = crate::offset::read(input)?;
     if n == 0 || n > offset {
         return Err(invalid("invalid offset delta distance"));
@@ -106,12 +126,7 @@ impl Pack {
             if row.crc != crc(input) {
                 return Err(invalid("bad pack entry CRC"));
             }
-            let first = byte(&mut input)?;
-            let kind = (first >> 4) & 7;
-            let mut size = (first & 15) as usize;
-            if first >= 128 {
-                size = delta::size(&mut input, size, 4)?;
-            }
+            let (kind, size) = header(&mut input)?;
             let base = match kind {
                 1..=4 => None,
                 6 => {

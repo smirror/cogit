@@ -30,7 +30,10 @@ pub fn save(message: String, paths: &[PathBuf], index_only: bool) -> io::Result<
         Ok((id, next))
     })?;
     if picked && !index_only {
-        eprintln!("cogit: saved existing picks only; later edits remain on disk");
+        let _ = writeln!(
+            io::stderr(),
+            "cogit: saved existing picks only; later edits remain on disk"
+        );
     }
     Ok(format!("{id}\n").into_bytes())
 }
@@ -50,10 +53,27 @@ fn union<'a>(a: &'a Snapshot, b: &'a Snapshot) -> BTreeSet<&'a Vec<u8>> {
 /// The everyday view compares working files with HEAD. Old picks retain
 /// their two-part view until they are saved or explicitly unpicked.
 pub fn status(overview: bool) -> io::Result<Vec<u8>> {
-    status_in(&Repository::discover(".")?, overview)
+    let view = if overview {
+        View::Overview
+    } else {
+        View::Status
+    };
+    render(&Repository::discover(".")?, view)
 }
 
-pub fn status_in(repo: &Repository, overview: bool) -> io::Result<Vec<u8>> {
+#[derive(PartialEq)]
+enum View {
+    Status,
+    Overview,
+    Context,
+}
+
+// Called inside workspace::context's guarded snapshot.
+pub fn context_changes(repo: &Repository) -> io::Result<Vec<u8>> {
+    render(repo, View::Context)
+}
+
+fn render(repo: &Repository, view: View) -> io::Result<Vec<u8>> {
     let tip = repo.resolve_ref("HEAD")?;
     let head = snapshot::from_tip(repo, tip.id)?;
     let index = index::read(repo)?;
@@ -64,7 +84,9 @@ pub fn status_in(repo: &Repository, overview: bool) -> io::Result<Vec<u8>> {
     let legacy = stage::has_picks(&head, &index);
     let mut pending = Vec::new();
     let mut remaining = Vec::new();
+    let mut untracked = Vec::new();
     let mut missing = false;
+    let mut forgotten = false;
     for p in union(&head, &index) {
         let saved = head.get(p);
         let entry = index.get(p).filter(|item| !item.intent);
@@ -75,8 +97,17 @@ pub fn status_in(repo: &Repository, overview: bool) -> io::Result<Vec<u8>> {
         } else {
             change(entry, current.get(p))
         };
-        if overview && !legacy {
+        if view != View::Overview && [a, b] != *b"  " {
+            out.extend([a, b, b' ']);
+            quote_name(&mut out, p)?;
+            out.push(b'\n');
+        }
+        if view == View::Status {
+            continue;
+        }
+        if !legacy {
             let kind = if !index.contains_key(p) && paths.contains(p) {
+                forgotten = true;
                 b'F'
             } else if b == b'!' {
                 b'!'
@@ -84,41 +115,106 @@ pub fn status_in(repo: &Repository, overview: bool) -> io::Result<Vec<u8>> {
                 change(saved, current.get(p))
             };
             describe(&mut pending, kind, p)?;
-        } else if overview {
+        } else {
             describe(&mut pending, a, p)?;
             describe(&mut remaining, b, p)?;
-        } else if [a, b] != *b"  " {
-            out.extend([a, b, b' ']);
-            quote_name(&mut out, p)?;
-            out.push(b'\n');
         }
     }
     for p in paths
         .iter()
         .filter(|p| !index.contains_key(*p) && !ignore.matches(p))
     {
-        if overview {
-            if legacy || !head.contains_key(p) {
-                describe(&mut remaining, b'?', p)?;
-            }
-        } else {
+        if view != View::Status && (legacy || !head.contains_key(p)) {
+            describe(&mut untracked, b'?', p)?;
+        }
+        if view != View::Overview {
             out.extend(b"?? ");
             quote_name(&mut out, p)?;
             out.push(b'\n');
         }
     }
-    if !overview {
+    match view {
+        View::Status => return Ok(out),
+        View::Context => {
+            if out.is_empty() {
+                writeln!(out, "  (none)")?;
+            }
+        }
+        View::Overview => {
+            if let Some(branch) = tip.target().strip_prefix("refs/heads/") {
+                writeln!(out, "Branch: {branch}")?;
+            } else if let Some(id) = tip.id {
+                writeln!(out, "HEAD: {id}")?;
+            } else {
+                writeln!(out, "HEAD: {}", tip.target())?;
+            }
+        }
+    }
+    // Mirror plan_save's selection rules without preparing a tree or writing objects.
+    if cogit::workspace::git_merge_pending(repo)? {
+        writeln!(out, "Save blocked: unfinished Git merge. Inspect 'git --git-dir=.cogit --work-tree=. status' at the repository root.")?;
         return Ok(out);
     }
-    if let Some(branch) = tip.target().strip_prefix("refs/heads/") {
-        writeln!(out, "Branch: {branch}")?;
-    } else if let Some(id) = tip.id {
-        writeln!(out, "HEAD: {id}")?;
-    } else {
-        writeln!(out, "HEAD: {}", tip.target())?;
+    if repo.git_dir().join("merge-state").try_exists()? {
+        writeln!(out, "Save blocked: unfinished merge. Inspect 'cogit ls-files -u' and review 'cogit merge --help'.")?;
+        return Ok(out);
     }
-    if pending.is_empty() && remaining.is_empty() {
-        if tip.id.is_none() {
+    if repo.git_dir().join("replay-state").try_exists()? {
+        writeln!(out, "Save blocked: unfinished replay. Review 'cogit rebase --help' or 'cogit cherry-pick --help' for the operation you started.")?;
+        return Ok(out);
+    }
+    if !head.is_empty() && !repo.git_dir().join("index").try_exists()? {
+        writeln!(
+            out,
+            "Save blocked: missing index. Restore .cogit/index from a verified backup before making changes."
+        )?;
+        return Ok(out);
+    }
+    let mixed = legacy && index.values().any(|entry| entry.intent);
+    if view == View::Overview {
+        let title = if mixed {
+            "Picked changes"
+        } else if legacy {
+            "Picked for save"
+        } else {
+            "Tracked changes"
+        };
+        for (label, changes) in [
+            (title, &pending),
+            ("Not picked", &remaining),
+            ("Untracked", &untracked),
+        ] {
+            if !changes.is_empty() {
+                writeln!(out, "\n{label}:")?;
+                out.extend(changes);
+            }
+        }
+    } else if legacy {
+        writeln!(
+            out,
+            "  Left column: picked changes. Right: not picked. ?? means untracked."
+        )?;
+    }
+    if mixed {
+        writeln!(out, "Save blocked: picks and newly tracked paths cannot be mixed, even with a path argument.")?;
+        writeln!(
+            out,
+            "Review 'cogit diff --cached' and 'cogit diff'. Back up picked versions first."
+        )?;
+        writeln!(out, "To keep working files instead, use 'cogit unpick <path>' on picks, then track new files again if needed.")?;
+    } else if missing {
+        writeln!(out, "Save blocked: a newly tracked file is missing. Recreate it or use 'cogit forget <path>'.")?;
+    } else if pending.is_empty() {
+        if !untracked.is_empty() {
+            writeln!(
+                out,
+                "Next save: nothing tracked has changed. Untracked files stay on disk."
+            )?;
+            writeln!(
+                out,
+                "  cogit track <path>    Include a new file in the next save"
+            )?;
+        } else if tip.id.is_none() {
             writeln!(
                 out,
                 "No saves yet. Create a file, then run 'cogit track <path>'."
@@ -126,45 +222,41 @@ pub fn status_in(repo: &Repository, overview: bool) -> io::Result<Vec<u8>> {
         } else {
             writeln!(out, "Working tree clean.")?;
         }
-        return Ok(out);
-    }
-    if !pending.is_empty() {
+    } else if legacy {
         writeln!(
             out,
-            "\n{}:",
-            if legacy {
-                "Picked for save"
-            } else {
-                "Tracked changes"
-            }
+            "\nNext save: picked versions only. Later edits and other unpicked changes remain in the working tree."
         )?;
-        out.extend(&pending);
-    }
-    if !remaining.is_empty() {
-        writeln!(
-            out,
-            "\n{}:",
-            if legacy { "Not picked" } else { "Untracked" }
-        )?;
-        out.extend(&remaining);
-    }
-    writeln!(out, "\nNext:")?;
-    if legacy {
-        writeln!(out, "  cogit unpick <path>   Keep the file, undo the pick")?;
-        writeln!(out, "  cogit save \"message\"  Record picked changes")?;
-    } else {
-        if !remaining.is_empty() {
-            writeln!(out, "  cogit track <path>    Start tracking a new file")?;
+        if !untracked.is_empty() {
+            writeln!(out, "Untracked files stay on disk and out of the save.")?;
         }
-        if missing {
+        writeln!(out, "  cogit diff --cached   Review what will be saved")?;
+        writeln!(out, "  cogit diff            Review edits that will remain")?;
+        writeln!(
+            out,
+            "  cogit save \"message\"  Save all picks; path arguments are refused"
+        )?;
+        writeln!(
+            out,
+            "  cogit unpick <path>   Discard the picked version, not the working file"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "\nNext save: current tracked contents and removals across the repository."
+        )?;
+        if forgotten {
+            writeln!(out, "Forgotten files leave the snapshot but stay on disk.")?;
+        }
+        if !untracked.is_empty() {
             writeln!(
                 out,
-                "  Recreate missing new files or use 'cogit forget <path>'."
+                "Untracked files stay out. To include one, run 'cogit track <path>'."
             )?;
-        } else if !pending.is_empty() {
-            writeln!(out, "  cogit diff            Review tracked changes")?;
-            writeln!(out, "  cogit save \"message\"  Save tracked changes")?;
         }
+        writeln!(out, "  cogit diff            Review tracked changes")?;
+        writeln!(out, "  cogit save \"message\"  Save all tracked changes")?;
+        writeln!(out, "  cogit save \"message\" <path>  Only that tracked file or directory; other changes remain pending")?;
     }
     Ok(out)
 }

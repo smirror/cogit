@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0 — 2026-12-29
+
+### Learn a single-branch Git transfer locally (unreleased)
+
+- Use `ls-remote`, `clone`, `fetch` and `push` with a trusted, disposable local bare Git peer. No URLs, saved endpoints, implicit merges, forced updates or deletes. Push sends the current tip to the **named destination**. Check the peer if confirmation is lost.
+- The overview and `context` explain which contents a save would record, which edits remain and when to stop. Explicit staging and `status` output keep their existing semantics.
+- Follow the [course](docs/course.md) from a first save through a round trip with Git. The [transfer lab](docs/internals-transfer.md) includes recovery from rejection, a damaged pack, a concurrent ref change and a lost push report.
+
 ## 0.15.0 — 2026-12-29
 
 ### Convert a clean repository to the other object format

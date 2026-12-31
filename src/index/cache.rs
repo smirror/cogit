@@ -100,6 +100,29 @@ fn refreshed(repo: &Repository, state: &Loaded) -> bool {
             .is_some_and(|id| fs::read(path).is_ok_and(|bytes| bytes == id.as_bytes()))
 }
 
+/// A missing byte spelling is not necessarily a deletion: lookup may still
+/// reach the renamed file. Probe only absent names, without folding bytes or
+/// conflating two directory entries (including hard links) on sensitive disks.
+pub(crate) fn check_aliases(
+    repo: &Repository,
+    index: &Snapshot,
+    paths: &BTreeSet<Vec<u8>>,
+) -> io::Result<()> {
+    for name in index.keys().filter(|name| !paths.contains(*name)) {
+        match work::metadata(repo, name) {
+            Ok(_) => return Err(work::alias(name)),
+            // A directory or a replaced parent isn't a second spelling of a file.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidData
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub fn scan(
     repo: &Repository,
     index: &Snapshot,
@@ -109,6 +132,7 @@ pub fn scan(
     if !state.matches(index) {
         return Err(invalid("index changed during scan; retry"));
     }
+    check_aliases(repo, index, paths)?;
     let trusted = refreshed(repo, &state);
     let mut stats = ScanStats::default();
     let mut result = Snapshot::new();
@@ -300,7 +324,7 @@ fn directory(
 pub fn write_tree(repo: &Repository) -> io::Result<(ObjectId, TreeStats)> {
     let _guard = workspace::guard(repo, false)?;
     let lock = IndexLock::acquire(repo)?;
-    let mut state = Loaded::load(repo)?;
+    let mut state = Loaded::load_for_write(repo)?;
     check_present(repo, &state)?;
     if state.records.iter().any(|r| r.stage != 0) {
         return Err(invalid("unmerged index"));

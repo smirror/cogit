@@ -209,3 +209,87 @@ fn unsafe_native_tree_does_not_escape_or_start_a_checkout() {
         assert!(!s.work.parent().unwrap().join("escape").exists());
     }
 }
+
+#[test]
+fn branch_rename_moves_history_through_undo_and_redo() {
+    for packed in [false, true] {
+        let s = setup();
+        let git = s.work.join(".cogit");
+        if packed {
+            success(s.cogit().args(["switch", "topic/x"]));
+            success(s.git().args(["pack-refs", "--all"]));
+            assert!(!git.join("refs/heads/topic/x").exists());
+        }
+        let src = git.join("logs/refs/heads/topic/x");
+        let dst = git.join("logs/refs/heads/next/y");
+        let cursor = git.join("operations");
+        let before = fs::read(&cursor).unwrap();
+        let original = fs::read(&src).unwrap();
+        let root = success(s.git().args(["rev-parse", "topic/x@{1}"]));
+        success(s.cogit().args(["branch", "-m", "topic/x", "next/y"]));
+        let renamed = fs::read(&dst).unwrap();
+        assert!(renamed.starts_with(&original));
+        let after = fs::read(&cursor).unwrap();
+        common::interrupt_before_cursor(&s, &before, &after);
+        success(s.cogit().arg("recover"));
+        assert_eq!(fs::read(&cursor).unwrap(), after);
+        assert_eq!(fs::read(&dst).unwrap(), renamed);
+        assert!(!src.exists());
+        assert_eq!(success(s.git().args(["rev-parse", "next/y@{2}"])), root);
+        assert_eq!(success(s.cogit().args(["rev", "next/y@{2}"])), root);
+        success(s.cogit().arg("undo"));
+        let undone = fs::read(&src).unwrap();
+        assert!(undone.starts_with(&renamed));
+        assert!(!dst.exists());
+        success(s.cogit().arg("redo"));
+        assert!(fs::read(&dst).unwrap().starts_with(&undone));
+        assert!(!src.exists());
+        success(s.git().args(["fsck", "--strict"]));
+    }
+}
+
+#[test]
+fn branch_rename_refuses_stale_or_locked_logs_before_publication() {
+    let s = setup();
+    let git = s.work.join(".cogit");
+    let logs = git.join("logs/refs/heads");
+    let original = fs::read(logs.join("topic/x")).unwrap();
+    let before = state(&s);
+    for path in ["topic/x.lock", "next.lock", "next"] {
+        fs::write(logs.join(path), &original).unwrap();
+        failure(s.cogit().args(["branch", "-m", "topic/x", "next"]));
+        assert_eq!(state(&s), before);
+        assert_eq!(fs::read(logs.join("topic/x")).unwrap(), original);
+        assert_eq!(fs::read(logs.join(path)).unwrap(), original);
+        assert!(!git.join("refs/heads/next").exists());
+        assert!(!git.join("worktree-recovery").exists());
+        fs::remove_file(logs.join(path)).unwrap();
+        assert!(!logs.join("next").exists());
+    }
+}
+
+#[test]
+fn branch_rename_rejects_unsafe_paths_and_preserves_native_bytes() {
+    let s = setup();
+    let logs = s.work.join(".cogit/logs/refs/heads");
+    let src = logs.join("topic/x");
+    let dst = logs.join("next");
+    let mut bytes = fs::read(&src).unwrap();
+    bytes.pop();
+    bytes.extend_from_slice(b"\xff\n");
+    fs::write(&src, &bytes).unwrap();
+    let rename = ["branch", "-m", "topic/x", "next"];
+    symlink(&src, &dst).unwrap();
+    failure(s.cogit().args(rename));
+    assert!(dst.is_symlink());
+    fs::remove_file(&dst).unwrap();
+    let alias = s.work.join("alias");
+    fs::hard_link(&src, &alias).unwrap();
+    failure(s.cogit().args(rename));
+    assert!(!dst.exists());
+    assert_eq!(fs::read(&alias).unwrap(), bytes);
+    fs::remove_file(alias).unwrap();
+    success(s.cogit().args(rename));
+    assert!(fs::read(dst).unwrap().starts_with(&bytes));
+    assert!(!src.exists());
+}

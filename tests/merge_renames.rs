@@ -340,3 +340,22 @@ fn over_the_similarity_budget_only_exact_moves_follow_edits() {
     assert_eq!(success(s.git().args(["show", ":3:old"])), LAST);
     success(s.cogit().args(["merge", "--abort"]));
 }
+
+#[test]
+fn an_empty_addition_does_not_inherit_an_unrelated_edit() {
+    let s = diverge(&[("old", b"")], &[("new", b"")], &[("old", b"edited\n")]);
+    let head = rev(&s, "HEAD");
+    assert_eq!(
+        success(
+            s.cogit()
+                .args(["diff", "-M", "--name-status", &rev(&s, "HEAD^")])
+        ),
+        b"R100\told\tnew\n"
+    );
+    failure(s.cogit().args(MERGE));
+    assert_eq!(rev(&s, "HEAD"), head);
+    assert_eq!(fs::read(s.work.join("new")).unwrap(), b"");
+    let stages = String::from_utf8(success(s.git().args(["ls-files", "-u"]))).unwrap();
+    assert_eq!(stages.lines().count(), 2);
+    assert!(stages.contains(" 1\told\n") && stages.contains(" 3\told\n"));
+}

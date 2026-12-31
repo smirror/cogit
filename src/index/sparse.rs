@@ -41,7 +41,7 @@ pub fn set_with_index(
     let lock = IndexLock::acquire(repo)?;
     let head = repo.resolve_ref("HEAD")?;
     let _refs = LockedHead::acquire(repo, &head, None)?;
-    let mut state = Loaded::load(repo)?;
+    let mut state = Loaded::load_for_write(repo)?;
     check_present(repo, &state)?;
     let collapse = directories.is_some() && sparse_index.unwrap_or(state.directories.is_some());
     if collapse && state.base.is_some() {

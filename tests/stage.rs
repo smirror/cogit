@@ -51,6 +51,50 @@ fn selected_paths_and_all_build_the_same_trees_as_git() {
 }
 
 #[test]
+fn staging_does_not_import_nested_repositories() {
+    for marker in ["directory", "gitfile", "cogit"] {
+        let s = Sandbox::new();
+        success(s.cogit().arg("init"));
+        fs::write(s.work.join("outer"), "one").unwrap();
+        let nested = s.work.join("vendor/child");
+        fs::create_dir_all(&nested).unwrap();
+        match marker {
+            "directory" => {
+                success(s.git_raw().args(["init", "-q"]).arg(&nested));
+            }
+            "gitfile" => fs::write(nested.join(".git"), "gitdir: elsewhere\n").unwrap(),
+            _ => {
+                success(s.cogit().current_dir(&nested).arg("init"));
+            }
+        }
+        fs::write(nested.join("note"), "private").unwrap();
+        success(s.cogit().args(["track", "outer"]));
+        let index = || fs::read(s.work.join(".cogit/index")).unwrap();
+        let before = index();
+        for command in ["track", "add"] {
+            for path in [".", "vendor", "vendor/child/note"] {
+                let out = s.cogit().args([command, path]).output().unwrap();
+                assert!(
+                    !out.status.success(),
+                    "{command} {path} ({marker}) unexpectedly succeeded"
+                );
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    err.contains("nested repository") && err.contains("vendor/child"),
+                    "{err}"
+                );
+                assert_eq!(index(), before);
+            }
+        }
+        fs::write(s.work.join(".gitignore"), "vendor/child/\n").unwrap();
+        success(s.cogit().args(["track", "."]));
+        success(s.cogit().args(["add", "."]));
+        assert_eq!(success(s.git().arg("ls-files")), b".gitignore\nouter\n");
+        assert_eq!(fs::read(nested.join("note")).unwrap(), b"private");
+    }
+}
+
+#[test]
 fn rm_preflights_all_files_and_preserves_edits() {
     let s = Sandbox::new();
     success(s.cogit().arg("init"));

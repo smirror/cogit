@@ -14,6 +14,7 @@ mod list;
 mod names;
 pub mod sparse;
 mod split;
+pub(crate) use cache::check_aliases;
 pub use cache::{refresh, scan, write_tree, ScanStats, TreeStats};
 pub use list::{list_stages, listing, ListFiles};
 
@@ -52,13 +53,17 @@ impl Record {
         (flags, extra)
     }
 
-    fn new(path: &[u8], file: Tracked, stage: u8) -> Self {
+    fn empty_stat(mode: Mode) -> [u8; 40] {
         let mut stat = [0; 40];
-        stat[24..28].copy_from_slice(&mode_bits(file.mode).to_be_bytes());
+        stat[24..28].copy_from_slice(&mode_bits(mode).to_be_bytes());
+        stat
+    }
+
+    fn new(path: &[u8], file: Tracked, stage: u8) -> Self {
         Self {
             path: path.to_vec(),
             file,
-            stat,
+            stat: Self::empty_stat(file.mode),
             stage,
             skip: false,
         }
@@ -317,7 +322,7 @@ fn encode_records(
 fn logical(records: Vec<Record>) -> io::Result<Snapshot> {
     if records.iter().any(|r| r.stage != 0) {
         return Err(invalid(
-            "unmerged index; resolve or abort the operation first",
+            "unmerged index; inspect 'cogit ls-files -u', then resolve or abort the operation first",
         ));
     }
     Ok(records.into_iter().map(|r| (r.path, r.file)).collect())
@@ -376,6 +381,24 @@ impl Loaded {
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut bytes)?;
         Self::from_bytes(repo, &bytes, stamp, false)
+    }
+    // Rewriting advances the index timestamp. Git may then trust an unchanged
+    // stat tuple it previously considered racy, even for a same-size edit.
+    // Compare whole seconds for Git builds without subsecond checks. Do this
+    // before split-index delta generation so inherited entries are covered.
+    fn load_for_write(repo: &Repository) -> io::Result<Self> {
+        let mut state = Self::load(repo)?;
+        let cutoff = state
+            .stamp
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |time| time.as_secs());
+        for record in &mut state.records {
+            let mtime = u32::from_be_bytes(record.stat[8..12].try_into().unwrap());
+            if !record.skip && !record.file.intent && u64::from(mtime) >= cutoff {
+                record.stat = Record::empty_stat(record.file.mode);
+            }
+        }
+        Ok(state)
     }
     fn from_bytes(
         repo: &Repository,
@@ -481,7 +504,7 @@ pub fn set_version(repo: &Repository, version: u32) -> io::Result<()> {
     }
     let _guard = crate::workspace::guard(repo, false)?;
     let lock = IndexLock::acquire(repo)?;
-    let mut state = Loaded::load(repo)?;
+    let mut state = Loaded::load_for_write(repo)?;
     check_present(repo, &state)?;
     if state.unknown_extension {
         return Err(invalid("refusing to discard an unknown index extension"));
@@ -578,7 +601,7 @@ impl<'a> IndexLock<'a> {
     }
     pub fn publish(self, expected: &Snapshot, entries: &Snapshot) -> io::Result<()> {
         validate_for(self.repo.hash_kind(), entries)?;
-        let mut state = Loaded::load(self.repo)?;
+        let mut state = Loaded::load_for_write(self.repo)?;
         if !state.matches(expected) {
             return Err(invalid("index changed; retry"));
         }
@@ -625,7 +648,7 @@ impl Drop for IndexLock<'_> {
 pub fn set_split(repo: &Repository, enabled: bool) -> io::Result<()> {
     let _guard = crate::workspace::guard(repo, false)?;
     let lock = IndexLock::acquire(repo)?;
-    let state = Loaded::load(repo)?;
+    let state = Loaded::load_for_write(repo)?;
     check_present(repo, &state)?;
     if state.records.iter().any(|r| r.stage != 0) {
         return Err(invalid("unmerged index"));

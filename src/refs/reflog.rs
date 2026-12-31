@@ -1,6 +1,7 @@
 //! Reflogs record effective object IDs. They neither read nor advance the
 //! workspace's undo cursor; replay is itself another ref movement.
 mod expire;
+mod rename;
 mod rewrite;
 
 use super::*;
@@ -41,9 +42,12 @@ fn effective<'a>(hash: HashKind, values: &'a Values, mut name: &'a str) -> io::R
     Err(invalid("invalid symbolic ref chain"))
 }
 
-pub(super) struct Logs(Vec<(File, String)>);
+pub(super) struct Logs<'a> {
+    appends: Vec<(File, String)>,
+    rename: Option<rename::Rename<'a>>,
+}
 
-impl Logs {
+impl<'a> Logs<'a> {
     fn validate_file(file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         if !meta.is_file() || meta.nlink() != 1 {
@@ -122,14 +126,27 @@ impl Logs {
     /// must not leave a movement record, even when another name was involved.
     pub(super) fn prepare(
         repo: &Repository,
-        before: &Values,
+        before: &'a Values,
         after: &Values,
         action: &str,
     ) -> io::Result<Self> {
         let mut logs = Vec::new();
+        let mut rename = None;
         if before != after {
             let who = identity()?;
+            let pair = rename::branches(before, after);
+            if let Some((src, dst)) = pair {
+                let id = effective(repo.hash_kind(), before, src)?;
+                let line = format!(
+                    "{id} {id} {}\tBranch: renamed {src} to {dst}\n",
+                    who.as_str()
+                );
+                rename = Some(rename::Rename::stage(repo, src, dst, &line)?);
+            }
             for (name, old) in before {
+                if pair.is_some_and(|(src, dst)| name == src || name == dst) {
+                    continue;
+                }
                 let from = effective(repo.hash_kind(), before, name)?;
                 let to = effective(repo.hash_kind(), after, name)?;
                 if from == to && old == &after[name] {
@@ -157,11 +174,17 @@ impl Logs {
                 logs.push((file, line));
             }
         }
-        Ok(Self(logs))
+        Ok(Self {
+            appends: logs,
+            rename,
+        })
     }
 
     pub(super) fn append(self) -> io::Result<()> {
-        for (file, line) in self.0 {
+        if let Some(rename) = self.rename {
+            rename.retire()?;
+        }
+        for (file, line) in self.appends {
             append_line(&file, &line)?;
         }
         Ok(())

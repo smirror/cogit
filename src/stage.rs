@@ -40,12 +40,14 @@ pub fn track(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
             "finish existing picks with 'cogit commit -m <message>' or unpick them first",
         ));
     }
-    let paths = work::paths(repo)?;
+    let selected = selection(repo, inputs)?;
     let ignore = work::Ignore::load(repo)?;
+    let paths = work::staging_paths(repo, &selected, &old, &ignore)?;
+    index::check_aliases(repo, &old, &paths)?;
     let empty = Blob::new(Vec::new());
     let empty_id = empty.object_id_for(repo.hash_kind());
     let mut next = old.clone();
-    for prefix in selection(repo, inputs)? {
+    for prefix in selected {
         let mut found = false;
         for path in paths.iter().filter(|p| work::within(p, &prefix)) {
             if !head.contains_key(path) && !old.contains_key(path) && ignore.matches(path) {
@@ -202,6 +204,7 @@ fn prepare(
     }
     let mut next = index.clone();
     let skipped = index::skipped(repo)?;
+    let mut spellings = work::Spellings::default();
     for path in &selected {
         if skipped.contains(path) {
             if selected.len() == 1 && !inputs.is_empty() {
@@ -213,6 +216,7 @@ fn prepare(
         }
         if let Some(entry) = index.get(path) {
             if let Some((current, blob)) = work::file(repo, path)? {
+                spellings.check(repo, path)?;
                 if saved.get(path) != Some(&current) {
                     repo.objects().write_blob(&blob)?;
                     mark_parents(dirty, path);
@@ -242,8 +246,9 @@ pub fn add(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     let old = &ws.index;
     let mut next = old.clone();
     let selected = selection(repo, inputs)?;
-    let paths = work::paths(repo)?;
     let ignore = work::Ignore::load(repo)?;
+    let paths = work::staging_paths(repo, &selected, old, &ignore)?;
+    index::check_aliases(repo, old, &paths)?;
     for prefix in selected {
         let mut found = false;
         for path in old.keys().filter(|p| work::within(p, &prefix)) {

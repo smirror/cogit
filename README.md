@@ -10,7 +10,7 @@ cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real file
 
 **Upgrading from 0.2.0?** Back up the entire worktree and `.cogit`, then install **0.2.1 or later** before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. See the [safety fixes](CHANGELOG.md#safety-fixes).
 
-**Source version: 0.15.0.** Compare the [changelog](CHANGELOG.md) with the [published releases](https://github.com/smirror/cogit/releases) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
+**Source version: 0.16.0 (unreleased).** Compare the [changelog](CHANGELOG.md) with the [published releases](https://github.com/smirror/cogit/releases) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
@@ -95,6 +95,10 @@ cogit check --full
 registered for the next save. Undo and redo did not add commits. The shelf and
 operation log are local to `.cogit`; **do not prune objects with Git**, even ones
 it calls dangling. [Learn how undo and shelving work](docs/operations.md).
+
+### Exchange one branch locally
+
+After the local exercises, try the [transfer lab](docs/internals-transfer.md) in a new disposable directory. Use only a **trusted local bare Git repository**: its configuration and hooks can run programs. `cogit ls-remote PATH` lists branches. `cogit clone PATH NEW` creates a checkout. Inside it, `cogit fetch PATH NAME` updates the local tracking ref, not the files. `cogit push PATH NAME` publishes the current local tip to that **destination** branch. Supply the peer path each time; there is no saved URL or implicit merge.
 
 ## Compare with Git
 
@@ -215,6 +219,8 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 
 ## Implementation labs in this checkout
 
+Start with the [guided course](docs/course.md) or choose a lab below. See [what was verified](docs/readiness.md) and the separate [human usability study protocol](docs/usability.md).
+
 Use a separate disposable repository for each [lab](docs/internals.md). Start with a question, inspect the data before and after the command, then compare the Rust result with Git:
 
 | Question | Experiment |
@@ -235,9 +241,10 @@ This checkout implements a subset of Git's storage formats and workflows, not a 
 
 | Area | Supported | Outside the supported scope |
 | --- | --- | --- |
+| Local transfer | [One branch over pipes](docs/internals-transfer.md), same hash, full history, new or fast-forward only | Network services, untrusted peers, shallow/partial clones, automatic integration, force or deletion |
 | Worktree | macOS and Linux; at most 128 path components of up to 255 bytes each; UTF-8 names on macOS, raw names on Linux | Windows, symlinks, submodules, `.git` and `.cogit` path components |
 | Files | Arbitrary bytes; regular files (`100644`), executables (`100755`), directories (`40000`) | Filters, LFS, tracking empty directories |
-| Objects | [SHA-1 or SHA-256](docs/internals-hash.md) with [conversion to a new directory](docs/internals-convert.md); blobs, trees, commits and annotated tags; loose or [self-contained v2 packs](docs/objects.md) with optional [MIDX v1](docs/internals-midx.md); up to 128 MiB per body | In-place hash conversion, thin packs, network protocols, automatic maintenance |
+| Objects | [SHA-1 or SHA-256](docs/internals-hash.md) with [conversion to a new directory](docs/internals-convert.md); blobs, trees, commits and annotated tags; loose or [self-contained v2 packs](docs/objects.md) with optional [MIDX v1](docs/internals-midx.md); up to 128 MiB per body | In-place hash conversion, thin packs, automatic maintenance |
 | Names | Loose and packed refs or [reftable](docs/internals-reftable.md), lightweight and annotated commit tags, [numeric reflog selectors and expiry](docs/internals-expiry.md), symbolic/unborn/detached HEAD | No backend migration, signing, date selectors or automatic expiry |
 | History | Multiple parents, minute offsets, multiline messages, [text blame](docs/internals-blame.md), [single-file and split commit graphs](docs/internals-graph.md#append-a-layer) | Automatic graph maintenance, extra commit headers such as signatures, non-UTF-8 headers, NUL in messages |
 | Index | v2/v3, [v4 path compression](docs/internals-index.md#how-does-index-v4-compress-paths), intent-to-add, skip-worktree, conflict stages, cache-tree, split index or [sparse directory entries](docs/internals-sparse.md#sparse-index); [limited ignore rules](docs/staging.md#ignore-rules) | combined split and sparse indexes, assume-unchanged, unknown mandatory extensions |

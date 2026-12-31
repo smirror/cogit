@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Run 'cogit' to see your branch, changes and next steps.\nStart: init → config → track <path> → save <message> → log.\nRun 'cogit config --help' for identity setup.\nOnly listed commands are currently implemented."
+    after_help = "Run 'cogit' to see your branch, changes and next steps.\nStart: init → config → track <path> → save <message> → log.\nRun 'cogit config --help' for identity setup.\nBefore saving: cogit context. Before undoing: cogit undo --preview.\nOnly listed commands are currently implemented."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,7 +29,9 @@ struct Paths {
     paths: Vec<PathBuf>,
 }
 
-const SAVE_HELP: &str = "Examples:\n  cogit save 'Fix a typo'\n  cogit save 'Update docs' README.md docs/\n\nRun 'cogit track <path>' once for each new file. Later edits need only 'cogit save'.\nSet your identity with 'cogit config user.name' and 'cogit config user.email'.\nGIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL override individual settings.\n\nCompatibility: existing picks take precedence. Review them with 'cogit diff --cached'.";
+const SAVE_HELP: &str = "Examples:\n  cogit save 'Fix a typo'\n  cogit save 'Update docs' README.md docs/\n\nTrack a new path once. Save reads its current bytes; paths not named in a selective save stay pending.\nAlready used 'pick' or 'add'? Save records the picked versions only. Later edits stay on disk.\nReview 'cogit diff --cached' and 'cogit diff'. Do not mix picks with new registrations or path arguments.";
+const COMMIT_HELP: &str = "Example:\n  cogit pick note\n  cogit diff --cached\n  cogit commit 'Record the picked version'\n\nCommit uses the index only. It does not read later edits into the commit.\nFor the track-once workflow, use 'cogit save' instead.";
+const IDENTITY_HELP: &str = "Set your identity with 'cogit config user.name' and 'cogit config user.email'.\nGIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL override individual settings.";
 
 #[derive(Args)]
 struct SaveArgs {
@@ -60,6 +62,32 @@ enum Shell {
 enum Command {
     /// Print a completion script for Bash or Zsh; never edit shell files.
     Completions { shell: Shell },
+    /// List HEAD and branches of a trusted local bare Git repository.
+    LsRemote { peer: PathBuf },
+    /// Copy one branch from a trusted local bare Git repository into a new directory.
+    Clone {
+        peer: PathBuf,
+        destination: PathBuf,
+        /// Short branch name (default: the peer's symbolic HEAD).
+        #[arg(long)]
+        branch: Option<String>,
+        /// Local ref storage; the object format always matches the peer.
+        #[arg(long, value_enum)]
+        ref_format: Option<cogit::repository::RefFormat>,
+    },
+    /// Fetch one branch to refs/remotes/origin/<branch>; do not merge or switch.
+    Fetch {
+        /// Trusted local bare Git directory, not a URL.
+        peer: PathBuf,
+        branch: String,
+    },
+    /// Publish the current local tip to a named branch (create or fast-forward only).
+    Push {
+        /// Trusted local bare Git directory, not a URL.
+        peer: PathBuf,
+        /// Destination branch name, without refs/heads/.
+        branch: String,
+    },
     /// Copy a clean repository to a new directory using the other object format.
     /// Untracked files and local settings stay in the source.
     Convert {
@@ -90,7 +118,7 @@ enum Command {
         paths: Vec<PathBuf>,
     },
     /// Save current tracked changes, optionally limited to specific paths.
-    #[command(override_usage = "cogit save <MESSAGE> [PATH]...\n       cogit save -m <MESSAGE>", after_help = SAVE_HELP)]
+    #[command(override_usage = "cogit save <MESSAGE> [PATH]...\n       cogit save -m <MESSAGE>", after_help = format!("{SAVE_HELP}\n\n{IDENTITY_HELP}"))]
     Save {
         #[command(flatten)]
         args: SaveArgs,
@@ -124,7 +152,7 @@ enum Command {
     #[command(hide = true)]
     Unpick(Paths),
     /// Record the index only (compatibility mode).
-    #[command(hide = true, after_help = SAVE_HELP)]
+    #[command(hide = true, after_help = format!("{COMMIT_HELP}\n\n{IDENTITY_HELP}"))]
     Commit(SaveArgs),
     /// List local branches, or create one at HEAD without switching.
     Branch {
@@ -202,7 +230,7 @@ enum Command {
     Shelve,
     /// Restore the shelf on its original branch and save.
     Unshelve,
-    /// Show HEAD, recent operations, undo readiness and working changes.
+    /// Inspect HEAD, next save, pending edits, recent operations and undo readiness.
     Context,
     /// Reverse the last local operation without losing later edits.
     Undo {
@@ -487,6 +515,8 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
     // Outlive even the unlocked preparation phase of an explicit-path save.
     let _objects = match &command {
         Command::Init { .. }
+        | Command::LsRemote { .. }
+        | Command::Clone { .. }
         | Command::Convert { .. }
         | Command::Config(_)
         | Command::Completions { .. }
@@ -498,6 +528,19 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
         _ => Some(cogit::gc::shared_guard(&Repository::discover(".")?)?),
     };
     match command {
+        Command::LsRemote { peer } => cogit::transport::ls_remote(&peer),
+        Command::Clone {
+            peer,
+            destination,
+            branch,
+            ref_format,
+        } => cogit::transport::clone(&peer, &destination, branch.as_deref(), ref_format),
+        Command::Fetch { peer, branch } => {
+            cogit::transport::fetch(&Repository::discover(".")?, &peer, &branch)
+        }
+        Command::Push { peer, branch } => {
+            cogit::transport::push(&Repository::discover(".")?, &peer, &branch)
+        }
         Command::Convert {
             object_format,
             destination,
@@ -650,9 +693,9 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
             )?;
             Ok(Vec::new())
         }
-        Command::Context => cogit::workspace::context(&Repository::discover(".")?, |repo| {
-            cmd::daily::status_in(repo, false)
-        }),
+        Command::Context => {
+            cogit::workspace::context(&Repository::discover(".")?, cmd::daily::context_changes)
+        }
         Command::Undo { preview } => {
             cogit::workspace::replay(&Repository::discover(".")?, false, preview)
         }
@@ -858,7 +901,7 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
 
 fn grouped_help(cli: &clap::Command) -> String {
     use std::fmt::Write as _;
-    let mut groups = [String::new(), String::new(), String::new()];
+    let mut groups = [String::new(), String::new(), String::new(), String::new()];
     for sub in cli.get_subcommands().filter(|c| !c.is_hide_set()) {
         let name = sub.get_name();
         let group = match name {
@@ -866,6 +909,7 @@ fn grouped_help(cli: &clap::Command) -> String {
             | "commit-tree" | "ls-tree" | "mktree" | "pack" | "verify-pack" => 1,
             "check" | "recover" | "gc" | "convert" | "update-ref" | "symbolic-ref"
             | "completions" => 2,
+            "ls-remote" | "fetch" | "clone" | "push" => 3,
             _ => 0,
         };
         let out = &mut groups[group];
@@ -875,8 +919,8 @@ fn grouped_help(cli: &clap::Command) -> String {
         }
         out.push('\n');
     }
-    let [daily, learning, maintenance] = groups;
-    format!("{}\n\nUsage: cogit [COMMAND]\n\nDaily work:\n{daily}\nLearning Git storage:\n{learning}\nMaintenance:\n{maintenance}\nHelp: cogit help <command> | -h, --help | -V, --version\n\n{}\n",cli.get_about().unwrap(),cli.get_after_help().unwrap())
+    let [daily, learning, maintenance, transfers] = groups;
+    format!("{}\n\nUsage: cogit [COMMAND]\n\nDaily work:\n{daily}\nLearning Git storage:\n{learning}\nLocal transfers (trusted bare Git directories only):\n{transfers}\nMaintenance:\n{maintenance}\nHelp: cogit help <command> | -h, --help | -V, --version\n\n{}\n",cli.get_about().unwrap(),cli.get_after_help().unwrap())
 }
 
 fn main() -> ExitCode {

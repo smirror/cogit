@@ -1,6 +1,8 @@
 # Build a Git-compatible data structure
 
-Start with the [walkthrough](README.md#follow-the-file) if you want to see the bytes before reading Rust. Then follow this sequence. The question is not “which command do I type?” but “what invariant makes this shortcut safe?” Native Git is an independent oracle in tests, never the implementation of the algorithms.
+Start with the [walkthrough](README.md#follow-the-file) if you want to see the bytes before reading Rust. Then follow this sequence. The question is not “which command do I type?” but “what invariant makes this shortcut safe?” Native Git provides independent answers in tests. In the transfer lab it also runs the [local peer](../src/transport/peer.rs); the protocol client is Rust.
+
+For prerequisites, predictions, recovery steps and review questions for each lab, follow the [hands-on course](course.md).
 
 ## Source tours and experiments
 
@@ -13,6 +15,7 @@ Start with the [walkthrough](README.md#follow-the-file) if you want to see the b
 7. [Topological order, commit graphs, generations and changed paths](internals-graph.md)
 8. [Cherry-pick and linear rebase](internals-replay.md) → [interactive rebase](internals-interactive.md)
 9. [SHA-1 and SHA-256 across all storage layers](internals-hash.md) → [convert a repository in either direction](internals-convert.md)
+10. [Protocol and transfer with a trusted local bare peer](internals-transfer.md)
 
 The labs describe this **source checkout**. Use the matching version of the CLI. Build from the root with `cargo build --release --locked`. For snippets that start inside a repository, use a fresh empty worktree with an isolated HOME, `target/release` on PATH, a fixed author and committer, and run `cogit init` first. Use one repository per chapter, not one for the whole series. [The integration walkthrough](../tests/internals.rs) combines the formats in disposable fixtures.
 
@@ -33,6 +36,7 @@ At `69ab6f9a02a07d0f338637a06dd2157dd8dd89f1` the single-path writer already reu
 | 7 | Topological order, generations, Bloom filters and [incremental graph layers](internals-graph.md#append-a-layer) | `commit-graph verify`, `rev-list` | False positives vs missed history; compare with exhaustive traversal |
 | 8 | Replay a patch, then reorder, combine and split a private series | `cherry-pick`, `rebase`, `cat-file` | Conflicts and interruption, old and new IDs, work per commit |
 | 9 | Repository hash, ID widths, embedded indexes and recovery | `rev-parse --show-object-format`, `fsck --strict` | Mixed formats, damaged checksums, bytes per ID |
+| 10 | Advertise branches, transfer a pack and update a ref | `ls-remote --symref`, `fsck` | Lost push confirmation; compare peer tip, tracking ref and checkout |
 
 Use separate disposable repositories and an isolated HOME. Keep the parent, dates, identity and message fixed for byte comparisons. Compare legal order constraints rather than requiring identical tie breaking. For each example inspect both the happy path and the refusal path, including working bytes, modes, refs and index. Never try reclamation or history replacement in your source checkout. Derived data must be validated or ignored; unreadable authoritative data must stop a write.
 

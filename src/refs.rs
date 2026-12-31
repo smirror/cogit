@@ -417,7 +417,7 @@ fn check_counterpart(repo: &Repository, name: &str) -> io::Result<()> {
 pub(crate) struct Transaction<'a> {
     table: Option<reftable::Writer<'a>>,
     removal: Option<Removal>,
-    logs: Option<Logs>,
+    logs: Option<Logs<'a>>,
     locks: Vec<(&'a str, RefLock<'a>)>,
 }
 
@@ -531,6 +531,9 @@ impl<'a> Transaction<'a> {
                 logs: None,
             });
         }
+        if !acquire {
+            Logs::preview_rename(repo, before, after)?;
+        }
         let removal = if deleted.is_empty() {
             None
         } else if acquire {
@@ -578,6 +581,8 @@ impl<'a> Transaction<'a> {
             };
             return table.commit(before, after, action);
         }
+        let logs = self.logs.take().unwrap();
+        logs.publish_rename()?;
         for (name, lock) in &mut self.locks {
             if before[*name] == after[*name] {
                 continue;
@@ -589,7 +594,7 @@ impl<'a> Transaction<'a> {
                 lock.remove()?;
             }
         }
-        self.logs.take().unwrap().append()
+        logs.append()
     }
 }
 
@@ -838,6 +843,10 @@ impl<'a> RefLock<'a> {
 
     fn lock_path(repo: &Repository, name: &'a str, create_parents: bool) -> io::Result<Self> {
         let (dir, leaf) = path_parent(repo, name, create_parents)?;
+        Self::lock_in(dir, leaf, name)
+    }
+
+    fn lock_in(dir: File, leaf: &'a str, name: &str) -> io::Result<Self> {
         let lock = format!("{leaf}.lock");
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;

@@ -72,9 +72,19 @@ impl Writer {
         Ok(())
     }
 
-    pub fn finish(mut self) -> (ObjectId, Vec<u8>, Vec<u8>) {
+    fn append_checksum(&mut self) -> ObjectId {
         let id = self.hash.digest(&self.data);
         self.data.extend_from_slice(id.as_bytes());
+        id
+    }
+
+    pub fn finish_pack(mut self) -> Vec<u8> {
+        self.append_checksum();
+        self.data
+    }
+
+    pub fn finish(mut self) -> (ObjectId, Vec<u8>, Vec<u8>) {
+        let id = self.append_checksum();
         (id, self.data, index::encode(&mut self.rows, id))
     }
 }

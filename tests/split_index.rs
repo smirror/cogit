@@ -162,6 +162,7 @@ fn bad_shared_files_do_not_fall_back_to_the_delta_or_get_overwritten() {
     let s = fixture(1);
     let path = s.work.join(".cogit/index");
     let full = fs::read(&path).unwrap();
+    let stamp = path.metadata().unwrap().modified().unwrap();
     success(s.cogit().args(["update-index", "--split-index"]));
     let base = shared(&s);
     let backup = base.with_extension("backup");
@@ -178,6 +179,9 @@ fn bad_shared_files_do_not_fall_back_to_the_delta_or_get_overwritten() {
     fs::write(&base, &wrong).unwrap(); // valid checksum, wrong filename
     refused(&s);
     fs::write(&path, &full).unwrap();
+    // Restore the original racy-stat window too. A new index timestamp can
+    // change which cached stats must be cleared, producing a different base.
+    fs::File::open(&path).unwrap().set_modified(stamp).unwrap();
     failure(s.cogit().args(["update-index", "--split-index"]));
     assert_eq!(fs::read(&base).unwrap(), wrong);
     assert_eq!(fs::read(&path).unwrap(), full);

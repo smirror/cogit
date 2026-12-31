@@ -68,6 +68,69 @@ fn save_records_only_the_index_and_git_agrees_on_both_diffs() {
 }
 
 #[test]
+fn native_git_merge_with_clean_stages_must_keep_both_parents() {
+    for refs in ["files", "reftable"] {
+        let s = Sandbox::new();
+        success(s.cogit().args(["init", "--ref-format", refs]));
+        let git = |args: &[&str]| success(s.git().args(args));
+        git(&["commit", "--allow-empty", "-m", "base"]);
+        let first = git(&["rev-parse", "HEAD"]);
+        git(&["switch", "-c", "topic"]);
+        fs::write(s.work.join("incoming"), "from topic").unwrap();
+        git(&["add", "incoming"]);
+        git(&["commit", "-m", "other"]);
+        let second = git(&["rev-parse", "HEAD"]);
+        git(&["switch", "main"]);
+        git(&["merge", "--no-ff", "--no-commit", "topic"]);
+        assert!(git(&["ls-files", "-u"]).is_empty());
+        let index = || fs::read(s.work.join(".cogit/index")).unwrap();
+        let before = index();
+        for args in [
+            &["save", "wrong"][..],
+            &["commit", "-m", "wrong"],
+            &["shelve"],
+        ] {
+            let out = s.cogit().args(args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "{refs}: {args:?} changed Git's pending merge"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("Git merge"), "{err}");
+            assert_eq!(index(), before);
+            assert_eq!(git(&["rev-parse", "HEAD"]), first);
+            assert_eq!(git(&["rev-parse", "MERGE_HEAD"]), second);
+            assert_eq!(fs::read(s.work.join("incoming")).unwrap(), b"from topic");
+        }
+        let overview = String::from_utf8(success(&mut s.cogit())).unwrap();
+        assert!(overview.contains("Git merge") && !overview.contains("Next save:"));
+        git(&["commit", "-m", "both parents"]);
+        assert_eq!(git(&["rev-parse", "HEAD^1"]), first);
+        assert_eq!(git(&["rev-parse", "HEAD^2"]), second);
+        assert_eq!(git(&["show", "HEAD:incoming"]), b"from topic");
+    }
+}
+
+#[test]
+fn a_failed_pick_notice_does_not_turn_a_published_save_into_a_failure() {
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    let note = s.work.join("note");
+    fs::write(&note, "picked").unwrap();
+    success(s.cogit().args(["pick", "note"]));
+    fs::write(&note, "later").unwrap();
+    // A read-only descriptor makes the diagnostic write fail deterministically.
+    let id = success(
+        s.cogit()
+            .args(["save", "picked version"])
+            .stderr(fs::File::open(&note).unwrap()),
+    );
+    assert_eq!(success(s.git().args(["rev-parse", "HEAD"])), id);
+    assert_eq!(success(s.git().args(["show", "HEAD:note"])), b"picked");
+    assert_eq!(fs::read(note).unwrap(), b"later");
+}
+
+#[test]
 fn save_and_commit_share_setup_guidance_and_staged_results() {
     let mut outcomes = Vec::new();
     for command in ["commit", "save"] {

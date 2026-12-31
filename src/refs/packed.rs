@@ -222,6 +222,16 @@ impl Repository {
         Ok(names.into_iter().collect())
     }
 
+    // A new loose name must not invalidate enumeration on the next GC,
+    // even on a case-sensitive filesystem or with a reftable backend.
+    pub(crate) fn check_ref_slot(&self, name: &str) -> io::Result<()> {
+        let mut names = self.ref_names("refs")?;
+        if !names.iter().any(|candidate| candidate == name) {
+            names.push(name.to_owned());
+        }
+        check_names(names.iter())
+    }
+
     /// Like Git's pack-refs --all: symbolic names stay loose. Recompute the
     /// optional peel cache from verified objects rather than trusting hints.
     pub fn pack_refs(&self) -> io::Result<()> {

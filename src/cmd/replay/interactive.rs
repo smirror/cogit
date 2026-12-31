@@ -202,7 +202,11 @@ impl Options {
                 commit_tree::committer(repo)?,
                 message,
             )?;
-            repo.objects().write(&Object::Commit(next))?.to_string()
+            let id = repo.objects().write(&Object::Commit(next))?;
+            if self.split.is_empty() && files == target {
+                super::report_empty(&plan.action, step.id(), id);
+            }
+            id.to_string()
         };
         if !self.split.is_empty() {
             return plan.stop_edit(repo, tree).map(Some);

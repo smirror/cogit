@@ -12,5 +12,6 @@ pub mod repository;
 pub mod snapshot;
 pub mod stage;
 mod staging_dir;
+pub mod transport;
 pub mod work;
 pub mod workspace;

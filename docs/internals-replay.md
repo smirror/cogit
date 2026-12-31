@@ -30,7 +30,7 @@ A commit stores a snapshot, not editing instructions. If `A` added `extra` and `
 
 [Git cherry-pick](https://git-scm.com/docs/git-cherry-pick) uses a three-way merge. For `B` above the **base** is `A`, **ours** is `M`, and **theirs** is `B`. The base is the selected commit's parent, not necessarily the graph merge base of `M` and `B`. For a root commit use the empty tree. [Git rebase](https://git-scm.com/docs/git-rebase) selects commits to replay and uses the result of each step as the next destination. During a rebase, **ours is the new base plus completed patches**, not the original topic checkout.
 
-A normal replay keeps the original author, author date and message. The new commit records the merged tree, destination parent and current committer and date. These are all part of the [commit bytes](../src/object/commit.rs). A different parent alone changes the ID, even if the tree is identical. No original object is edited.
+A normal replay keeps the original author, author date and message. The new commit records the merged tree, destination parent and current committer and date. These are all part of the [commit bytes](../src/object/commit.rs). A different parent alone changes the ID, even if the tree is identical. No original object is edited. If the change is already present or a resolution leaves no difference from the new parent, CoGit keeps the empty commit and reports the source and result IDs on stderr. A later conflict can still stop the plan before publication; check `HEAD` separately.
 
 ## 5. How cogit stops and resumes
 

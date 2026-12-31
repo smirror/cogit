@@ -4,6 +4,7 @@ mod delta;
 mod index;
 pub mod midx;
 mod read;
+pub(crate) mod wire;
 mod write;
 
 use crate::object::store::{require_directory, MAX_OBJECT_SIZE};
