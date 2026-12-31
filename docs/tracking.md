@@ -46,7 +46,7 @@ A file hidden by [sparse checkout](internals-sparse.md) is different: `save` kee
 
 ## Existing picks
 
-An older `pick` or `add`, or native Git staging, can leave a specific version in the index. When the overview says **Picked for save**, `save` records that snapshot, not later edits. Review it with `diff --cached`. After saving, further edits use the normal tracking workflow. `commit -m` always records the index only. A pending removal alone does not select compatibility mode.
+An older `pick` or `add`, or native Git staging, can leave a specific version in the index. When the overview says **Picked for save**, `save` records that snapshot, not later edits. Review it with `diff --cached`. After saving, further edits use the normal tracking workflow. `commit -m` always records the index only. A pending removal alone does not select compatibility mode. Neither does picking a file that still matches HEAD: if that is the only pick and you then edit the file, `save` records the edit. It is the [difference between the index and HEAD](../src/stage.rs), not a record of invoking `pick`, that matters.
 
 `save` with existing picks refuses a path list. It also refuses to mix picked versions with new registrations. If both are present, inspect the versions before using `unpick <path>` on the staged paths. That drops their staged copies and leaves working files untouched; use `track` again for any new files you want to include. See [the index exercise](staging.md) for details.
 

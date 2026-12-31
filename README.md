@@ -255,7 +255,7 @@ Use a separate disposable repository for each [lab](docs/internals.md). Start wi
 
 ## Compatibility
 
-This checkout implements a subset of Git's storage formats and workflows, not a drop-in replacement for Git.
+This checkout implements a subset of Git's storage formats and workflows, not a drop-in replacement for Git. The table describes **current capabilities**, including experiments. For the narrower proposed 1.x boundary, see the [draft compatibility contract](docs/compatibility.md). Before switching binaries, [rehearse on a copy](docs/compatibility.md#rehearse-on-a-copy).
 
 | Area | Supported | Outside the supported scope |
 | --- | --- | --- |

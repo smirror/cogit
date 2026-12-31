@@ -43,6 +43,22 @@ fn overview_and_save_distinguish_picked_bytes_from_later_edits() {
 }
 
 #[test]
+fn picking_an_unchanged_file_does_not_freeze_later_edits() {
+    let s = init();
+    let note = s.work.join("note");
+    fs::write(&note, "A\n").unwrap();
+    success(s.cogit().args(["track", "note"]));
+    success(s.cogit().args(["save", "baseline"]));
+    success(s.cogit().args(["pick", "note"]));
+    fs::write(&note, "B\n").unwrap();
+    assert!(success(s.cogit().args(["diff", "--cached"])).is_empty());
+    success(s.cogit().args(["save", "later edit"]));
+    assert_eq!(success(s.git().args(["show", "HEAD:note"])), b"B\n");
+    assert_eq!(success(s.git().args(["show", "HEAD^:note"])), b"A\n");
+    assert!(success(s.cogit().arg("status")).is_empty());
+}
+
+#[test]
 fn unpick_before_first_save_is_scoped_and_atomic() {
     let s = init();
     let w = &s.work;
