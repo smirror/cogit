@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "cogit",
     version,
-    after_help = "Run 'cogit' to see your branch, changes and next steps.\nStart: init → config → track <path> → save <message> → log.\nRun 'cogit config --help' for identity setup.\nBefore saving: cogit context. Before undoing: cogit undo --preview.\nOnly listed commands are currently implemented."
+    after_help = "Run 'cogit' to see your branch, changes and next steps.\nStart: init → config → track <path> → save <message> → log.\nRun 'cogit config --help' for identity setup.\nBefore saving: cogit context. Before undoing: cogit undo --preview.\n\nComing from Git?\n  git add -N → cogit track (register a new name)\n  git commit -a → cogit save (current tracked changes unless picks exist)\n  git add → cogit pick; git commit → cogit commit (staged content only)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -913,7 +913,7 @@ fn grouped_help(cli: &clap::Command) -> String {
             _ => 0,
         };
         let out = &mut groups[group];
-        write!(out, "  {name:13}{}", sub.get_about().unwrap()).unwrap();
+        write!(out, "  {name:16}  {}", sub.get_about().unwrap()).unwrap();
         for alias in sub.get_visible_aliases() {
             write!(out, " [alias: {alias}]").unwrap();
         }

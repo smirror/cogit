@@ -60,31 +60,47 @@ def inject(src):
         "flock(&dir, FlockOperation::NonBlockingLockExclusive)",
         "flock(&dir, FlockOperation::NonBlockingLockExclusive).inspect_err(|_|crate::probe::refused(request))",
     )
-    replace(
-        "workspace",
-        "if !recovering {",
-        "let acquired=crate::probe::acquired(request); if !recovering {",
-    )
-    replace(
-        "workspace",
-        "recovering: bool) -> io::Result<File>",
-        "recovering: bool) -> io::Result<crate::probe::Guard>",
-    )
-    # Newer workspaces pass the lock through helpers before storing it.
-    if "fn guard_inner(" in (src / "workspace.rs").read_text():
-        for site in [
-            "fn merge_guard(repo: &Repository) -> io::Result<File>",
-            "resuming: Option<&str>) -> io::Result<File>",
-            "fn guarded(repo: &'a Repository, guard: File)",
-            "fn into_merge_guard(self) -> File",
-        ]:
-            replace("workspace", site, site.replace("File", "crate::probe::Guard"))
-    replace("workspace", "Ok(dir)", "Ok(crate::probe::Guard(dir,acquired))")
-    replace("workspace", "_guard: File,", "_guard: crate::probe::Guard,")
+    workspace = (src / "workspace.rs").read_text()
+    if "pub struct Guard(File);" in workspace:
+        # Keep the workspace's explicit unlock, including on early returns.
+        replace("workspace", "pub struct Guard(File);", "pub struct Guard(File, u64);")
+        replace(
+            "workspace", "Guard(dir);", "Guard(dir, crate::probe::acquired(request));"
+        )
+        after(
+            "workspace",
+            "let _ = flock(&self.0, FlockOperation::Unlock);",
+            "crate::probe::released(self.1);",
+        )
+    else:
+        replace(
+            "workspace",
+            "if !recovering {",
+            "let acquired=crate::probe::acquired(request); if !recovering {",
+        )
+        replace(
+            "workspace",
+            "recovering: bool) -> io::Result<File>",
+            "recovering: bool) -> io::Result<crate::probe::Guard>",
+        )
+        # Newer workspaces pass the lock through helpers before storing it.
+        if "fn guard_inner(" in workspace:
+            for site in [
+                "fn merge_guard(repo: &Repository) -> io::Result<File>",
+                "resuming: Option<&str>) -> io::Result<File>",
+                "fn guarded(repo: &'a Repository, guard: File)",
+                "fn into_merge_guard(self) -> File",
+            ]:
+                replace("workspace", site, site.replace("File", "crate::probe::Guard"))
+        replace("workspace", "Ok(dir)", "Ok(crate::probe::Guard(dir,acquired))")
+        replace("workspace", "_guard: File,", "_guard: crate::probe::Guard,")
     # Count verified loose reads before decoding, not at the pack fallback.
-    if "fn read_loose_raw(" in (src / "object/store.rs").read_text():
+    store = (src / "object/store.rs").read_text()
+    if "fn read_loose_raw(" in store:
         loose_site = "crate::pack::split_raw(&raw)?;"
-        packed = "crate::pack::read(&self.root, object_id)"
+        packed = "crate::pack::read(&self.root, object_id, &self.midx)"
+        if packed not in store:
+            packed = "crate::pack::read(&self.root, object_id)"
         replace(
             "object/store",
             packed,
@@ -99,7 +115,9 @@ def inject(src):
     )
     before(
         "object/store",
-        "let object_id = digest(raw);",
+        "let object_id = self.hash.digest(raw);"
+        if "self.hash.digest(raw)" in store
+        else "let object_id = digest(raw);",
         """if raw.starts_with(b"tree ") {crate::probe::add("tree_attempts",1);}
     if raw.starts_with(b"blob ") {crate::probe::add("blob_attempts",1);}""",
     )

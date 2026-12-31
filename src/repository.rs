@@ -367,7 +367,10 @@ fn check_format(path: &Path) -> io::Result<(String, Format)> {
         if line.is_empty() || line.starts_with(['#', ';']) {
             continue;
         }
-        if line.contains('\0') || line.ends_with('\\') {
+        // Git writes literal backslashes in pairs; only an unpaired final
+        // backslash continues the value onto the next line.
+        let backslashes = line.len() - line.trim_end_matches('\\').len();
+        if line.contains('\0') || !backslashes.is_multiple_of(2) {
             return Err(unsupported());
         }
         if let Some(section) = line.strip_prefix('[') {

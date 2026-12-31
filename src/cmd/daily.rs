@@ -11,9 +11,10 @@ use std::path::PathBuf;
 
 pub fn save(message: String, paths: &[PathBuf], index_only: bool) -> io::Result<Vec<u8>> {
     if message.trim().is_empty() {
-        return Err(io::Error::other(
-            "supply a non-empty message: cogit save \"message\"",
-        ));
+        let action = if index_only { "commit" } else { "save" };
+        return Err(io::Error::other(format!(
+            "supply a non-empty message: cogit {action} \"message\""
+        )));
     }
     let repo = Repository::discover(".")?;
     let ws = Workspace::begin(&repo)?;

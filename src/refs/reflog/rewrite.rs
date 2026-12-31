@@ -7,15 +7,12 @@ pub(super) fn replace(
     repo: &Repository,
     inspection: &Maintenance,
     name: &str,
-    roots: Vec<String>,
+    names: &BTreeSet<String>,
     original: &str,
     keep: &str,
 ) -> io::Result<()> {
     let path = format!("logs/{name}");
-    let mut names = BTreeSet::from(["packed-refs".to_owned(), name.to_owned()]);
-    names.extend(repo.resolve_ref("HEAD")?.chain);
-    names.extend(roots);
-    let rewrite = Rewrite::stage(repo, &path, &names, keep)?;
+    let rewrite = Rewrite::stage(repo, &path, names, keep)?;
     rewrite.publish(repo, inspection, original, keep)
 }
 

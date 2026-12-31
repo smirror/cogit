@@ -35,6 +35,10 @@ force delete. Rename and delete use exact names and respect ref locks.
 With files refs, a rename carries the old branch's reflog to the new name and
 adds a rename entry. It refuses to overwrite an existing destination log.
 A late interruption can leave both copies; preserve them for inspection.
+When a deleted branch's log blocks creating a nested name (or the reverse),
+CoGit [moves the deletion log](../src/refs/reflog/slots.rs) under
+`.cogit/logs/refs/cogit/deleted/` and restores it when the name is reused.
+It refuses to overwrite a second history or move an active writer's lock.
 
 `cogit tag baseline` creates a lightweight ref to HEAD; `cogit tag baseline main` instead names the current tip of `main`. Saving does not move a tag. In the local [refs lab](internals-refs.md), `cogit tag -a release -m 'First build'` stores a separate tag object with the committer identity and message. `-m` implies `-a`. Compare `cogit cat -p release` with `cogit cat -p 'release^{commit}'` to see the two objects. cogit does not sign tags or verify signatures.
 

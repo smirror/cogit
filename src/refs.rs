@@ -125,8 +125,69 @@ pub(crate) fn loose_value(repo: &Repository, name: &str) -> io::Result<Option<St
         Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => {
             Packed::read(repo)?.lookup(name)
         }
+        Err(e) if e.kind() == ErrorKind::IsADirectory && name != "HEAD" => {
+            // An empty directory left after a deletion is not a loose tip.
+            // Never use it to mask or expose an exact packed entry.
+            if Packed::read(repo)?.lookup(name)?.is_some() {
+                return Err(e);
+            }
+            empty_dirs(repo, name, false)?;
+            Ok(None)
+        }
         Err(e) => Err(e),
     }
+}
+
+// Walk descriptor-relative, including locks and dotfiles. Only rmdir may
+// remove an obstruction: never recursively unlink a foreign ref or lock.
+fn subtree(repo: &Repository, root: &str) -> io::Result<(Vec<String>, Vec<String>)> {
+    let mut dirs = vec![root.to_owned()];
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i < dirs.len() {
+        let (parent, leaf) = path_parent(repo, &dirs[i], false)?;
+        let dir = openat(parent, leaf, DIRECTORY, Mode::empty())?;
+        #[cfg(target_vendor = "apple")]
+        exact_component(&dir, leaf)?;
+        for entry in rustix::fs::Dir::read_from(&dir)? {
+            let entry = entry?;
+            let part = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| invalid("non-UTF8 ref name"))?;
+            if matches!(part, "." | "..") {
+                continue;
+            }
+            let path = format!("{}/{part}", dirs[i]);
+            validate(path.strip_prefix("logs/").unwrap_or(&path))?;
+            if entry.file_type() == rustix::fs::FileType::Directory {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+        i += 1;
+    }
+    Ok((dirs, files))
+}
+
+fn remove_dirs(repo: &Repository, dirs: Vec<String>) -> io::Result<()> {
+    for path in dirs.iter().rev() {
+        let (dir, leaf) = path_parent(repo, path, false)?;
+        unlinkat(dir, leaf, AtFlags::REMOVEDIR)?;
+    }
+    Ok(())
+}
+
+fn empty_dirs(repo: &Repository, name: &str, remove: bool) -> io::Result<()> {
+    let (dirs, files) = subtree(repo, name)?;
+    if !files.is_empty() {
+        return Err(invalid("ref directory is not empty"));
+    }
+    if remove {
+        remove_dirs(repo, dirs)?;
+    }
+    Ok(())
 }
 
 fn regular(repo: &Repository, path: &str) -> io::Result<File> {
@@ -135,7 +196,11 @@ fn regular(repo: &Repository, path: &str) -> io::Result<File> {
     let file = File::from(openat(dir, leaf, flags, Mode::empty())?);
     #[cfg(target_vendor = "apple")]
     exact_component(&file, leaf)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(ErrorKind::IsADirectory.into());
+    }
+    if !meta.is_file() {
         return Err(invalid(format!("expected a regular file: {path}")));
     }
     Ok(file)
@@ -195,6 +260,15 @@ fn resolve_with(
 }
 
 impl Repository {
+    fn prepare_slot(&self, name: &str, apply: bool) -> io::Result<()> {
+        self.check_ref_slot(name)?;
+        reflog::prepare_slot(self, name, apply)?;
+        if apply && matches!(regular(self, name), Err(e) if e.kind() == ErrorKind::IsADirectory) {
+            empty_dirs(self, name, true)?;
+        }
+        Ok(())
+    }
+
     pub fn objects(&self) -> ObjectStore {
         ObjectStore::with_hash(self.git_dir().join("objects"), self.hash_kind())
     }
@@ -362,6 +436,9 @@ impl Repository {
         if self.resolve_ref(&before.chain[0])? != *before {
             return Err(changed());
         }
+        if before.id.is_none() {
+            self.prepare_slot(before.target(), true)?;
+        }
         let mut after = values.clone();
         after.insert(before.target().into(), Some(new.to_string()));
         let logs = Logs::prepare(self, &values, &after, "update-ref")?;
@@ -511,10 +588,12 @@ impl<'a> Transaction<'a> {
             if &actual != old {
                 return Err(changed());
             }
+            if old.is_none() && new.is_some() {
+                repo.prepare_slot(name, acquire)?;
+            } else if !acquire && (new != old || name == "HEAD") {
+                Logs::preflight(repo, name)?;
+            }
             if !acquire {
-                if new != old || name == "HEAD" {
-                    Logs::preflight(repo, name)?;
-                }
                 check_unlocked(repo, name)?;
             }
         }
@@ -621,6 +700,9 @@ impl<'a> LockedHead<'a> {
         if refs.table.is_some() {
             reflog::identity()?;
         } else {
+            if head.id.is_none() {
+                repo.prepare_slot(head.target(), true)?;
+            }
             refs.logs = Some(HeadLogs::open(repo, &head.chain)?);
         }
         Ok(refs)

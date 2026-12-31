@@ -1,11 +1,13 @@
 //! A chain is one small mutable manifest and immutable, content-addressed
 //! layers. Never rewrite or expire a layer a concurrent reader might be using.
+mod rebuild;
 use super::{format, invalid, CommitGraph, Repository};
 use crate::object::{HashKind, ObjectId};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 
 const SINGLE: &str = "commit-graph";
 const DIRECTORY: &str = "commit-graphs";
@@ -39,7 +41,7 @@ fn read(dir: &File, name: &str, limit: usize) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(fs::openat(dir, name, flags, Mode::empty())?);
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > limit as u64 {
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > limit as u64 {
         return Err(invalid("invalid or oversized commit-graph file"));
     }
     let mut bytes = Vec::new();
@@ -85,9 +87,6 @@ impl Snapshot {
         let mut chain = Vec::new();
         if let Some(dir) = dir {
             if let Some(bytes) = optional(read(dir, CHAIN, MAX_LAYERS * (hash.hex_len() + 1)))? {
-                if single.is_some() {
-                    return Err(invalid("both single and split commit-graphs present"));
-                }
                 chain = manifest(hash, &bytes)?;
             }
         }
@@ -101,6 +100,9 @@ impl Snapshot {
     fn load(&self, dir: Option<&File>) -> io::Result<Loaded> {
         let mut data = Loaded::default();
         if let Some(bytes) = &self.single {
+            if !self.chain.is_empty() {
+                return Err(invalid("both single and split commit-graphs present"));
+            }
             data.add(self.hash, bytes)?;
         } else if let Some(dir) = dir {
             for &id in &self.chain {
@@ -157,13 +159,26 @@ fn receipt(repo: &Repository) -> io::Result<Option<ObjectId>> {
 }
 
 fn remember(repo: &Repository, id: ObjectId) {
-    // Loss of the optimization is harmless, including after a crash.
-    if receipt(repo).is_ok() {
-        if let Ok(mut temp) = tempfile::NamedTempFile::new_in(repo.git_dir()) {
-            if temp.write_all(id.as_bytes()).is_ok() {
-                let _ = temp.persist(repo.git_dir().join(RECEIPT));
+    // This is only an optimization. Never replace an unreadable file or
+    // silently overwrite unexpected bytes while repairing a broken receipt.
+    let update = || -> io::Result<()> {
+        let dir = File::open(repo.git_dir())?;
+        let before = optional(read(&dir, RECEIPT, format::LIMIT))?;
+        if let Some(bytes) = &before {
+            if bytes.len() != repo.hash_kind().len() {
+                rebuild::preserve(repo, bytes)?;
             }
         }
+        let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
+        temp.write_all(id.as_bytes())?;
+        if optional(read(&dir, RECEIPT, format::LIMIT))? != before {
+            return Err(changed());
+        }
+        temp.persist(repo.git_dir().join(RECEIPT))?;
+        Ok(())
+    };
+    if let Err(error) = update() {
+        eprintln!("Commit-graph written but receipt not updated: {error}");
     }
 }
 
@@ -204,16 +219,17 @@ impl CommitGraph {
     pub(crate) fn verify_gc(repo: &Repository, layers: Vec<ObjectId>) -> io::Result<()> {
         let info = info(repo)?;
         let dir = optional(directory(&info, DIRECTORY))?;
-        let state = Snapshot::read(repo.hash_kind(), &info, dir.as_ref())?;
-        let data = state.load(dir.as_ref())?;
-        let id = data
-            .hashes
-            .last()
-            .ok_or_else(|| invalid("no commit-graph"))?;
-        data.graph.check_objects(repo)?;
-        if receipt(repo)?.is_some_and(|saved| saved != *id) {
-            return Err(invalid("invalid commit-graph receipt"));
+        // A native rewrite or crash can leave a stale receipt, both complete
+        // layouts, or only unpublished layers. No hint authorizes GC: validate
+        // its shape and check each graph independently against the objects.
+        receipt(repo)?;
+        let mut state = Snapshot::read(repo.hash_kind(), &info, dir.as_ref())?;
+        if let Some(bytes) = state.single.take() {
+            let mut single = Loaded::default();
+            single.add(state.hash, &bytes)?;
+            single.graph.check_objects(repo)?;
         }
+        state.load(dir.as_ref())?.graph.check_objects(repo)?;
         if layers.is_empty() {
             return Ok(());
         }
@@ -255,17 +271,26 @@ impl CommitGraph {
     pub fn write(repo: &Repository, changed_paths: bool) -> io::Result<usize> {
         let info = info(repo)?;
         let mut lock = Lock::new(&info, SINGLE)?;
-        let before = Snapshot::read(repo.hash_kind(), &info, None)?;
+        let hash = repo.hash_kind();
+        let before = optional(read(&info, SINGLE, format::LIMIT))?;
+        if let Some(bytes) = &before {
+            rebuild::check_hash(hash, bytes)?;
+        }
         if optional(directory(&info, DIRECTORY))?.is_some() {
             return Err(invalid(
                 "use --split=replace to rebuild a split commit-graph",
             ));
         }
         let graph = Self::default().build_layer(repo, changed_paths, false)?;
-        let (id, bytes) = format::encode(before.hash, &graph, changed_paths, &[], &[])?;
+        let (id, bytes) = format::encode(hash, &graph, changed_paths, &[], &[])?;
         lock.stage(&bytes)?;
+        if let Some(bytes) = &before {
+            if format::digest(hash, bytes).is_err() {
+                rebuild::preserve(repo, bytes)?;
+            }
+        }
         if optional(directory(&info, DIRECTORY))?.is_some()
-            || Snapshot::read(repo.hash_kind(), &info, None)? != before
+            || optional(read(&info, SINGLE, format::LIMIT))? != before
         {
             return Err(changed());
         }
@@ -280,6 +305,13 @@ impl CommitGraph {
         // Exclude both forms of Git writer, including during conversion.
         let single_lock = Lock::new(&info, SINGLE)?;
         let existing = optional(directory(&info, DIRECTORY))?;
+        if replace {
+            if let Some(dir) = &existing {
+                if optional(read(&info, SINGLE, format::LIMIT))?.is_none() {
+                    return rebuild::split(repo, changed_paths, &info, &single_lock, dir);
+                }
+            }
+        }
         let before = Snapshot::read(repo.hash_kind(), &info, existing.as_ref())?;
         let mut base = before.load(existing.as_ref())?;
         base.graph.check_objects(repo)?;

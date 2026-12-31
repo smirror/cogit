@@ -36,10 +36,17 @@ fn supported(path: &str, dir: bool, width: usize) -> bool {
     if path.starts_with("refs/") || path.starts_with("logs/refs/") {
         return crate::refs::validate(path.strip_prefix("logs/").unwrap_or(path)).is_ok();
     }
+    // Git installs executable samples here. Inventory but never execute or
+    // publish hook contents; links and special files still fail Stamp::read.
+    if let Some(name) = path.strip_prefix("hooks/") {
+        return !dir && !name.contains('/');
+    }
     if dir {
         return matches!(
             path,
-            "info"
+            "hooks"
+                | "branches"
+                | "info"
                 | "logs"
                 | "logs/refs"
                 | "refs"
@@ -64,9 +71,16 @@ fn supported(path: &str, dir: bool, width: usize) -> bool {
     {
         return path == "objects/info/commit-graph" || (hex(a, 2) && hex(b, width - 2));
     }
+    if let Some(digest) = path.strip_prefix("commit-graph-damaged-") {
+        return hex(digest, 64);
+    }
     matches!(
         path,
         "HEAD"
+            | "ORIG_HEAD"
+            | "FETCH_HEAD"
+            | "description"
+            | "COMMIT_EDITMSG"
             | "config"
             | "info/exclude"
             | "packed-refs"
@@ -151,6 +165,12 @@ impl Stamp {
                 return Err(changed());
             }
             stamp.hash = hash.finalize().into();
+            if name
+                .strip_prefix("commit-graph-damaged-")
+                .is_some_and(|digest| digest != hex::encode(stamp.hash))
+            {
+                return Err(invalid("damaged graph backup checksum mismatch"));
+            }
         }
         Ok(stamp)
     }
@@ -192,6 +212,7 @@ pub(super) fn inventory_except(
                 (Some(names), path) if path.starts_with("reftable/") => {
                     meta.is_file() && names.contains(&path["reftable/".len()..])
                 }
+                (Some(_), "ORIG_HEAD") => false, // table key, never a second loose copy
                 (Some(_), path)
                     if path == "packed-refs" || path == "logs" || path.starts_with("refs/") =>
                 {

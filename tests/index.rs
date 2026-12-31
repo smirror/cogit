@@ -76,6 +76,7 @@ fn malformed_and_unsupported_index_entries_are_not_accepted() {
     };
     for (i, b) in [
         (7, 3),
+        (7, 5), // unsupported version with a valid trailer
         (11, 3),
         (12 + 60, 16),
         (12 + 60, 64),
@@ -88,7 +89,7 @@ fn malformed_and_unsupported_index_entries_are_not_accepted() {
         data[i] = b;
         assert!(index::decode(&seal(data)).is_err(), "{i}");
     }
-    for ext in [b"link\0\0\0\0", b"TREE\0\0\0\x01"] {
+    for ext in [b"link\0\0\0\0", b"TREE\0\0\0\x01", b"abcd\0\0\0\0"] {
         let mut data = raw[..raw.len() - 20].to_vec();
         data.extend(ext);
         assert!(index::decode(&seal(data)).is_err());

@@ -99,8 +99,13 @@ fn order<'a>(
 
 impl CommitGraph {
     fn check_objects(&self, repo: &Repository) -> io::Result<()> {
+        self.check_rows(repo, self.rows.keys().copied())
+    }
+
+    fn check_rows(&self, repo: &Repository, ids: impl Iterator<Item = ObjectId>) -> io::Result<()> {
         let store = repo.objects();
-        for (&id, row) in &self.rows {
+        for id in ids {
+            let row = &self.rows[&id];
             let actual = commit(&store, id)?;
             if actual.tree() != row.tree
                 || actual.parents() != row.parents

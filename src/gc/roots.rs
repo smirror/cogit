@@ -2,7 +2,10 @@
 //! its packed predecessor, and the old side of a deleted reflog is still live.
 use super::{invalid, Inventory, ObjectId, Repository, Roots};
 use crate::{graph::CommitGraph, index};
-use std::{fs, io};
+use std::{
+    fs,
+    io::{self, Read},
+};
 
 fn bad() -> io::Error {
     invalid("invalid or unsupported GC root record")
@@ -89,8 +92,59 @@ fn index_roots(repo: &Repository, bytes: &[u8], shared: bool, roots: &mut Roots)
     Ok(())
 }
 
+// Git reset writes one direct ID. FETCH_HEAD may contain multiple roots,
+// including non-commits and not-for-merge records. Preserve opaque descriptions.
+pub(super) fn native(
+    repo: &Repository,
+    files: &Inventory,
+    mut visit: impl FnMut(&str, ObjectId, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    for name in ["ORIG_HEAD", "FETCH_HEAD"] {
+        let Some(stamp) = files.get(name) else {
+            continue;
+        };
+        if stamp.size > 16 * 1024 * 1024 {
+            return Err(bad());
+        }
+        let mut bytes = Vec::new();
+        stamp
+            .open(&repo.git_dir().join(name))?
+            .take(stamp.size + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != stamp.size
+            || bytes.contains(&0)
+            || (name == "ORIG_HEAD" && bytes.is_empty())
+        {
+            return Err(bad());
+        }
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            let (raw, suffix) = line
+                .split_at_checked(repo.hash_kind().hex_len())
+                .ok_or_else(bad)?;
+            let id = repo
+                .hash_kind()
+                .parse(std::str::from_utf8(raw).map_err(|_| bad())?)?;
+            let valid = if name == "ORIG_HEAD" {
+                suffix == b"\n" && bytes.len() == line.len()
+            } else {
+                suffix.ends_with(b"\n")
+                    && (suffix.starts_with(b"\t\t") || suffix.starts_with(b"\tnot-for-merge\t"))
+            };
+            if id.is_zero() || !valid {
+                return Err(bad());
+            }
+            visit(name, id, suffix)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots> {
     let mut roots = Roots::new();
+    native(repo, files, |_, id, _| {
+        roots.insert((id, None));
+        Ok(())
+    })?;
     let head = repo.resolve_ref("HEAD")?;
     if let Some(id) = head.id {
         reference(&mut roots, "HEAD", id)?;

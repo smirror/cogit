@@ -128,7 +128,7 @@ pub fn plan_save(
             return Err(invalid("cannot mix picked content and tracking; review 'cogit diff --cached' and unpick first"));
         }
         if *index == parent {
-            return Err(invalid("nothing picked"));
+            return Err(invalid("nothing picked; review 'cogit status' and use 'cogit pick <path>' to select a version"));
         }
         let tree = snapshot::write_tree(repo, index)?;
         return Ok(SavePlan {
@@ -319,6 +319,11 @@ pub fn rm(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
         let tracked = next
             .remove(&path)
             .ok_or_else(|| invalid("rm expects a tracked file"))?;
+        if tracked.intent {
+            return Err(invalid(
+                "newly tracked file; use 'cogit forget <path>' to stop tracking it without deleting it",
+            ));
+        }
         if head.get(&path) != Some(&tracked) {
             return Err(invalid("staged changes; commit them before rm"));
         }

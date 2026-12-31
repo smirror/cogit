@@ -158,10 +158,18 @@ pub fn intent(
     })
 }
 
+fn read_error(path: &[u8], error: io::Error) -> io::Error {
+    let path = std::ffi::OsStr::from_bytes(path);
+    io::Error::new(error.kind(), format!("cannot read {path:?}: {error}"))
+}
+
 /// Match read_at's no-follow policy even on the metadata-only fast path.
 pub(crate) fn metadata(repo: &Repository, path: &[u8]) -> io::Result<std::fs::Metadata> {
     let (dir, name) = parent(repo, path, false)?;
-    let meta = File::from(at::openat(dir, name, READ, at::Mode::empty())?).metadata()?;
+    let meta = at::openat(dir, name, READ, at::Mode::empty())
+        .map_err(io::Error::from)
+        .and_then(|fd| File::from(fd).metadata())
+        .map_err(|e| read_error(path, e))?;
     if !meta.is_file() {
         return Err(invalid("expected a regular file"));
     }
@@ -171,7 +179,7 @@ pub(crate) fn metadata(repo: &Repository, path: &[u8]) -> io::Result<std::fs::Me
 pub fn file(repo: &Repository, path: &[u8]) -> io::Result<Option<(Tracked, Blob)>> {
     let read = || {
         let (dir, name) = parent(repo, path, false)?;
-        read_at(repo, &dir, name)
+        read_at(repo, &dir, name).map_err(|e| read_error(path, e))
     };
     match read() {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),

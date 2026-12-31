@@ -3,6 +3,8 @@
 mod expire;
 mod rename;
 mod rewrite;
+mod slots;
+pub(super) use slots::prepare_slot;
 
 use super::*;
 use crate::object::commit::Signature;
@@ -65,27 +67,32 @@ impl<'a> Logs<'a> {
 
     // Never extend a log containing IDs from a different object format.
     // Only inspect the two ID fields; native messages need not be UTF-8.
-    fn check_append(file: &File, hash: HashKind) -> io::Result<()> {
+    // Return whether the last movement was a deletion.
+    fn check_append(file: &File, hash: HashKind) -> io::Result<bool> {
         use std::io::{BufRead, BufReader};
         Self::validate_file(file)?;
         let mut log = BufReader::new(file.take(LIMIT + 1));
         let mut line = Vec::new();
         let mut remaining = LIMIT;
+        let mut deleted = false;
         loop {
             line.clear();
             let len = log.read_until(b'\n', &mut line)?;
             if len == 0 {
-                return Ok(());
+                return Ok(deleted);
             }
             if len as u64 > remaining || !line.ends_with(b"\n") {
                 return Err(invalid("invalid or oversized reflog"));
             }
             remaining -= len as u64;
             let mut fields = line.splitn(3, |&b| b == b' ');
-            for _ in 0..2 {
+            for field in 0..2 {
                 let id = fields.next().unwrap_or_default();
                 if id.len() != hash.hex_len() || !id.iter().all(u8::is_ascii_hexdigit) {
                     return Err(invalid("invalid reflog ID"));
+                }
+                if field == 1 {
+                    deleted = id.iter().all(|&b| b == b'0');
                 }
             }
         }
@@ -97,7 +104,9 @@ impl<'a> Logs<'a> {
         validate(name)?;
         let path = format!("logs/{name}");
         match regular(repo, &path) {
-            Ok(file) => Self::check_append(&file, repo.hash_kind())?,
+            Ok(file) => {
+                Self::check_append(&file, repo.hash_kind())?;
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
@@ -273,7 +282,7 @@ fn read_log(repo: &Repository, name: &str) -> io::Result<String> {
     if repo.reftable()? {
         return reftable::log(repo, name);
     }
-    let file = regular(repo, &format!("logs/{name}"))?;
+    let file = slots::read(repo, name)?;
     Logs::validate_file(&file)?;
     let mut data = String::new();
     file.take(LIMIT + 1).read_to_string(&mut data)?;

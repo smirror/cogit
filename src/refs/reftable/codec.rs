@@ -44,7 +44,7 @@ fn u24(bytes: &[u8]) -> usize {
 // the same stack. Preserve those records without exposing filesystem paths.
 fn record_name(name: &str) -> io::Result<()> {
     if name.len() <= MAX_REF_BYTES as usize
-        && (name.ends_with("_HEAD") || name == "AUTO_MERGE")
+        && (name.ends_with("_HEAD") || matches!(name, "AUTO_MERGE" | "BISECT_EXPECTED_REV"))
         && name.bytes().all(|c| c.is_ascii_uppercase() || c == b'_')
     {
         return Ok(());
