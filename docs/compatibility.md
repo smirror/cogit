@@ -8,6 +8,23 @@ For example, a fresh default repository, a tracked text file and a local save ar
 - **Experimental:** implemented, with examples or tests, but not proposed as a stable interface or format. Work on copies. An opt-in experimental layout takes the repository outside the candidate scope. Metadata produced by an ordinary save does not.
 - **Unsupported:** outside the current implementation's contract. Do not depend on a clean rejection of every possible input. **Deferred** means intentionally left for later design. **Unverified** describes missing evidence, not a claim that an operation is impossible.
 
+## Recommended first guarantee
+
+**Start with one local branch, two ways to choose bytes and one previous release.** This is a recommendation for [#77](https://github.com/smirror/cogit/issues/77), not an adopted policy. Only the intersection below would be in the first promise. The broader **candidate** lists on this page are options for later review. The [preservation tests](readiness.md#preservation-tests) are prerequisites, not results.
+
+Use a fresh default `init` or a qualifying **0.16.0** copy. Require one writer, a complete linear history on the initial branch (or an unborn branch), format 0, SHA-1, loose objects, files refs and a full index. Include the intent entries, reflogs and operation records these commands create. Start with regular files, executable bits and distinct, portable UTF-8 names on local **case-sensitive ext4 on Linux** and **case-folding APFS on macOS**, subject to the [filesystem requirements](#platforms-and-data). These are two proposed test environments, not inferred results for either OS. A failure or missing run keeps the affected promise open.
+
+| Proposed operation | What must survive | Why include it / evidence to check |
+| --- | --- | --- |
+| `init` in an empty directory; set and query local `user.name` and `user.email` | A usable default store and the requested identity, without changing unrelated settings | A reproducible start without Git or global settings. [Initialization](../tests/cli.rs) and [configuration](../tests/config.rs) cover collisions and invalid updates. |
+| `track <file>` then `save "message"` with no path list or picks | Registration does not freeze bytes. Save the latest tracked content and modes, not untracked files. Retain the previous tip as parent after the first save. | The shortest local history workflow. [Tracking tests](../tests/tracking.rs) cover selection and refusals. |
+| `pick <file>` on an existing tracked file, then `save "message"` or `commit` with a message | With a changed pick, record the picked bytes and keep later edits on disk. With only an unchanged pick, `save` takes the later edit; `commit` refuses because the index still matches HEAD. | Omitting this distinction risks saving the wrong version. Compare [selection](../src/stage.rs), [dispatch](../src/main.rs) and [regressions](../tests/pick_save.rs). |
+| `status`, `log`, `rev-parse HEAD`, `check --full` | Distinguish staged and working changes, follow parents, report the saved ID and distinguish corruption from unreferenced objects. Do not change user data on inspection. | Users need to verify a save or restore. See [state checks](../tests/ux_guidance.rs) and [integrity checks](check.md). |
+
+For these calls retain the [exit classes and output roles](#process-and-configuration), not exact prose. Require a safe way to [recover](recovery.md) an interrupted write without promising a stable journal format or a general undo interface.
+
+**Hold back other candidates.** Path lists, mixed selections, staged deletions, multiple branches, switching, restore and merge add selection or overwrite cases outside these tests. Aliases, global configuration, extra inspection commands, other filesystems and non-portable names need their own evidence. This is a limit on the recommendation, not an instruction to remove existing behavior. Keep optional layouts, history editing, Git co-writing and local transfers experimental; they add other roots, writers or publication steps. Real networking is deferred. Windows worktrees and in-place format conversion remain unsupported, not just untested.
+
 ## Command boundaries
 
 The unit of compatibility is an operation on a specified repository, not every flag of a command. The candidate below assumes a single writer, a complete default repository and ordinary files. Unlisted options and combinations carry no proposed guarantee. See the [dispatcher](../src/main.rs) and [command index](../README.md#find-a-feature).
@@ -64,7 +81,7 @@ All four transfer steps are **experimental**, not prerequisites for a stable loc
 
 ## Upgrade evidence by source version
 
-The destination here is the **0.16.0 source CLI** ([revision tested](https://github.com/smirror/cogit/commit/8ddbd0c894b065b931536c07081dd07c14e56026)), not a future 1.0 binary. Propose the default 0.15.0 and 0.16.0 local workflows as starting points for upgrade tests against a future candidate. Earlier releases are for study, not proposed support targets. The table records specific disposable fixtures, not support for every repository created by a tag. “Read” means inspecting a restored copy with the destination; “write” means changing that copy and verifying the result. No row establishes that an older reader can consume a rewritten store.
+The destination here is the **0.16.0 source CLI** ([revision tested](https://github.com/smirror/cogit/commit/8ddbd0c894b065b931536c07081dd07c14e56026)), not a future 1.0 binary. For the first migration promise, test **only the latest published source, [0.16.0](https://github.com/smirror/cogit/releases/tag/v0.16.0)**, in the default subset above. This gives current learners a direct path without assuming transitive compatibility. Keep 0.15.0 as the first extension to consider because it has a pinned regression exercise. Keep running that exercise even before offering 0.15.0 support. The table records specific disposable fixtures, not support for every repository created by a tag. “Read” means inspecting a restored copy with the destination; “write” means changing that copy and verifying the result. No row establishes that an older reader can consume a rewritten store.
 
 | Source | Read with 0.16.0 | Write with 0.16.0 | Return to the old version |
 | --- | --- | --- | --- |
@@ -74,6 +91,10 @@ The destination here is the **0.16.0 source CLI** ([revision tested](https://git
 | 0.3.0 through 0.14.0 | Unverified per release | Unverified per release | Retain each matching backup and binary. [Feature milestones](roadmap.md#milestones) are not upgrade tests. |
 | 0.15.0 | Default SHA-1/files, with a shelf in the lab and a separate one-file fixture | A new save on the one-file copy retained the old parent and bytes. The [upgrade exercise](../scripts/check_internals.py) checks index refresh and split, packed refs, GC, unshelve, undo, redo, `check --full` and Git `fsck --strict` | A fresh restore of the one-file backup opened with 0.15.0 at the original tip; the backup was unchanged. |
 | 0.16.0 | Current reference for [the exercises](testing.md), not a cross-version test | Current workflows only | A new executable with the same version string is not proof of identical behavior. Record the revision. |
+
+**What the next candidate must prove.** No row above establishes a read or write with a future build. For 0.16.0 require a cleanly closed source repository (pending edits and selected bytes are allowed, an interrupted update is not). Prove inspection without conversion first, then a verified save on a separate restored copy. That forward write, **without changing hash or ref backend**, is the proposed migration. Prove rollback independently from the untouched backup. See [P0 and P1](readiness.md#preservation-tests).
+
+Hold 0.15.0 and 0.2.1 imports pending version-specific trials: even the successful old-CLI checks used fresh restores, never upgraded data. The 0.2.1 check compared the old tip and committed contents, not every restored worktree entry. For 0.1.x, 0.2.0 and each release from 0.3.0 to 0.14.0, forward migration and matching-version restoration both lack evidence here. **Reverse opening after a write is unverified and not proposed for any version**, including 0.16.0. Do not chain intermediate upgrades to bypass a missing test.
 
 ## Rehearse on a copy
 
