@@ -26,6 +26,8 @@ user.email=demo@example.com
 
 ## Defaults for all your cogit repositories
 
+**Optional:** These commands change settings outside the practice repository and leave the demo name in place. Try them only in a shell with `HOME` set to an absolute, disposable directory.
+
 ```sh
 cogit config --global user.name "cogit Demo"
 cogit config --global user.email demo@example.com
@@ -34,7 +36,7 @@ cogit config --global --unset user.email
 ```
 
 `--global` works outside repositories and selects `$HOME/.cogitconfig` for
-reads and writes. It needs an absolute `HOME`. Without it, `config` reads or
+reads and writes. Without `--global`, `config` reads or
 edits **only local settings**, not the combined identity. A missing local field
 falls back to the cogit global field when a commit is created. Environment
 variables take precedence over both, independently for each field.
@@ -49,6 +51,6 @@ If a required field is missing, cogit reports the setting and environment variab
 
 cogit supports these two keys in the `[user]` section. It does not read or change `.git/config`, `~/.gitconfig` or other global Git settings. Global updates use `$HOME/.cogitconfig.lock`, reject symlinks and write a private file. Native Git can inspect the same file from the worktree root with `git --git-dir=.cogit config --local --get user.name`.
 
-Config updates use an exclusive `.cogit/config.lock` and rename the complete file into place. Unrelated settings are preserved. If the same key appears more than once, reads return its last value but edits fail until you resolve the duplicates. Never remove a lock while another writer may be active.
+Local updates use an exclusive `.cogit/config.lock` and rename the complete file into place. Unrelated settings are preserved. If the same key appears more than once, reads return its last value but edits fail until you resolve the duplicates. Never remove a lock while another writer may be active.
 
 [Implementation](../src/cmd/config.rs) · [Interoperability and safety tests](../tests/config.rs)

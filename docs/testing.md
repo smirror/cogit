@@ -61,7 +61,9 @@ These suites exercise the [local labs](internals.md) using binaries built from t
 | Can a stale graph or Bloom false positive change path history? | [graph](../tests/graph.rs) |
 | Which checkout survives a stopped cherry-pick or rebase? | [replay](../tests/replay.rs) |
 
-`python3 scripts/check_readme.py` checks local Markdown links and anchors, builds the debug CLI, and runs the README walkthroughs and the feature sequence through `check` in temporary repositories. It does **not** run the separate lab recipes. In a trusted checkout, review the shell examples, then run `python3 -B scripts/check_internals.py` for all 19 chapters, or add `--only merge` for one. Use `--baseline target/internals/baseline` to include an upgrade of an automatically generated old repository (see [reference run](internals.md#reference-run)). [Cross-format tests](../tests/internals.rs) and [preservation regressions](../tests/preservation.rs) exercise combined failures. Always use disposable data for destructive cases.
+Review the shell examples first. In a trusted checkout, `python3 scripts/check_readme.py` checks local links, anchors and the [curriculum](curriculum.md), builds the debug CLI and runs the README and feature guides in temporary repositories. It checks the install command's spelling, not an installation. The Zsh example is reported as skipped if Zsh is absent. To require both Bash and Zsh, run `python3 scripts/check_guides.py` after building the debug CLI.
+
+For the separate course and implementation recipes, run `python3 -B scripts/check_internals.py` for all 19 chapters, or add `--only merge` for one. For the [upgrade exercise](readiness.md#reproduce-the-local-checks), add `--baseline "$OLD"` with `OLD` set to the absolute path to a separately built 0.15.0 CLI. Do not use the earlier save-timing control for this comparison. [Cross-format tests](../tests/internals.rs) and [preservation regressions](../tests/preservation.rs) exercise combined failures. Always use disposable data for destructive cases.
 
 ## How the Git comparisons work
 

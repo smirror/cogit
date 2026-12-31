@@ -8,11 +8,11 @@ In the local labs, `.cogit/merge-state` and `.cogit/replay-state` describe pause
 
 ## Before you write anything
 
-In the implementation labs, a removal first moves the working name to `.cogit/worktree-capture` by exclusive rename, then verifies the captured bytes and mode. This avoids unlinking an editor's replacement after hashing the old inode. If interrupted with this slot occupied, **move the capture to a separate safe location and inspect it** before retrying recovery. Never discard it on the assumption that it is a duplicate. The journal can restore verified originals but cannot reconstruct uncommitted bytes. Keep other writers closed, including processes editing files through open descriptors. A filesystem without exclusive rename cannot perform these removals.
-
 1. Stop Git, cogit, editors, and other writers. Back up the entire working directory **including `.cogit`** to a separate location. Keep any files created after the interruption.
 2. Preserve `.cogit/worktree-recovery` (ref values, index snapshots and affected blob IDs) or `.cogit/sparse-transition` (index checksums and paths to hide). Keep any [shared index base](internals-split.md) with its index. `status` can help you inspect the current state, but it may show a partial update.
 3. Look under `.cogit/` for `index.lock`, `HEAD.lock`, locks under `refs/heads/`, `refs/tags/`, `refs/remotes/` or `refs/cogit/backup/`, or `reftable/tables.list.lock`. Other operations can leave `config.lock`, `reftable/*.ref.lock`, reflog locks under `logs/`, commit-graph locks under `objects/info/` or `objects/pack/multi-pack-index.lock`. Preserve these separately; a reflog lock may contain the original log. Move a worktree update lock to the backup location only if you have confirmed that no writer is active and that this operation left it behind. If ownership is unclear, stop and investigate.
+
+During a worktree update, a removal first moves the working name to `.cogit/worktree-capture` by exclusive rename, then verifies the captured bytes and mode. This avoids unlinking an editor's replacement after hashing the old inode. If interrupted with this slot occupied, **move the capture to a separate safe location and inspect it** before retrying recovery. Never discard it on the assumption that it is a duplicate. The journal can restore recorded originals, but not later edits that were never captured. Keep other writers closed, including processes editing files through open descriptors. A filesystem without exclusive rename cannot perform these removals.
 
 ## Run recovery
 

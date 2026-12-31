@@ -8,9 +8,9 @@ cogit check --full
 git --git-dir=.cogit --work-tree=. fsck --full --strict
 ```
 
-`check` starts at HEAD, effective loose and packed refs, and every index stage. It follows annotated tag targets, commit parents, trees and blobs, checking link types, object framing, IDs and encoding. An unborn local branch before the first save is valid.
+`check` starts at HEAD, the current values of repository refs (including [reftable](internals-reftable.md) refs), and every index stage. It follows annotated tag targets, commit parents, trees and blobs, checking link types, object framing, IDs and encoding. An unborn local branch before the first save is valid.
 
-`--full` also checks objects outside those roots and verifies every [packed copy](objects.md), even if an object is available loose. For example, store a new file with `cogit hash -w note` without tracking it. If its contents are unique, expect `unreferenced blob <id>`. Git may say `dangling blob` instead. cogit lists all unreachable IDs, not just the tips of unreachable graphs.
+`--full` also checks objects outside those roots and verifies every [packed copy](objects.md), even if an object is available loose. In a separate practice repository, write unique text to a new, untracked `note`, store it with `cogit hash -w note` and repeat both checks. Only `--full` reports `unreferenced blob <id>`. Git may say `dangling blob` instead. cogit lists all unreachable IDs, not just the tips of unreachable graphs.
 
 An `OK` summary and exit status zero mean the selected checks passed. A missing
 object, broken link, invalid ref, bad checksum or corrupt object stops the walk

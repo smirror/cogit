@@ -42,15 +42,15 @@ g fsck --strict
 
 ## How to use each chapter
 
-Use the matching source checkout, Bash, Python 3, Rust and a recent Git. Read the linked lab before running its shell examples. From the checkout root, `python3 scripts/check_internals.py --only index` builds the CLI and runs the chapter in temporary fixtures. Replace `index` with the linked chapter name below. For manual runs, follow the [lab setup](internals.md#source-tours-and-experiments); never experiment on your working repository.
+Use the [lab map](lab-map.md) to choose a question or find a Rust file. Use the matching checkout and the [development prerequisites](../README.md#development-and-verification), plus Bash. Read the linked lab before running its shell examples. From the checkout root, `python3 scripts/check_internals.py --only index` builds the CLI and runs the chapter in temporary fixtures. Replace `index` with the linked chapter name below. For manual runs, follow the [lab setup](internals.md#source-tours-and-experiments); never experiment on your working repository.
 
-Each chapter follows the same steps: **prerequisite → prediction → linked experiment → observed result → Rust and Git comparison → failure and recovery → review**. Cover the last two bullets until you've run the experiment. Record an actual ID, line or count beside your prediction. The Git commands below are comparison points; use the lab's repository arguments, not plain Git in the source checkout. For failure cases, inspect the [focused tests](testing.md#test-an-implementation-lab) rather than damaging a repository.
+Read the first bullet and make your prediction before revealing **Observe** and **Recover**. Record an actual ID, line or count beside your prediction. The Git commands below are comparison points; use the lab's repository arguments, not plain Git in the source checkout. For failure cases, inspect the [focused tests](testing.md#test-an-implementation-lab) rather than damaging a repository.
 
 ## From files to snapshots
 
 ### 1. Index hints
 
-- After the first save, predict which directories need new trees after one edit. Run [index](internals-index.md).
+- After the first save exercise, predict which directories need new trees after you pick one edit. Run [index](internals-index.md).
 - **Observe:** Unchanged subtrees can be reused. Compare [cache decisions](../src/index/cache.rs) with Git `write-tree`: the tree ID matters, not how many writes it took.
 - **Recover:** If timestamps are inconclusive, compare bytes. **Review:** Why can't file size alone establish equality?
 
@@ -81,7 +81,7 @@ Each chapter follows the same steps: **prerequisite → prediction → linked ex
 ### 6. Three-way merge
 
 - After 4 and [branching](branches.md), predict what happens when both sides replace the same line differently. Run [merge](internals-merge.md).
-- **Observe:** The index holds base, ours and theirs instead of a resolved file. Match the [line merge](../src/cmd/merge/lines.rs) to Git `ls-files -u`.
+- **Observe:** In the `story` conflict, the index holds base, ours and theirs instead of a resolved file. Match the [line merge](../src/cmd/merge/lines.rs) to Git `ls-files -u`.
 - **Recover:** Resolve and continue, or abort the paused merge. **Review:** What information does the base add to a two-way diff?
 
 ## Names and storage
@@ -95,7 +95,7 @@ Each chapter follows the same steps: **prerequisite → prediction → linked ex
 ### 8. Reflog expiry
 
 - After 7, predict the fate of a movement exactly at the cutoff. Run [expiry](internals-expiry.md).
-- **Observe:** The boundary record survives. Compare the [cutoff rule](../src/refs/reflog/expire.rs) with Git `reflog` using explicit policy settings.
+- **Observe:** The boundary record survives. Trace the [cutoff rule](../src/refs/reflog/expire.rs), then check that Git `rev-parse 'main@{1}'` still finds the first commit.
 - **Recover:** Preview first. After interruption preserve both copies and locks; `recover` cannot undo expiry. **Review:** Can an older numeric selector change meaning without a branch moving?
 
 ### 9. Reftable
@@ -132,8 +132,8 @@ Each chapter follows the same steps: **prerequisite → prediction → linked ex
 
 ### 14. Replay
 
-- After 6, predict which files change on disk when a cherry-pick stops. Run [replay](internals-replay.md).
-- **Observe:** The checkout stays put. Compare the [sequencer](../src/cmd/replay.rs) with Git `cherry-pick`, which exposes conflicts in the index.
+- After 6, predict what happens to `note` when the rebase stops. Use unpublished history only. Run [replay](internals-replay.md).
+- **Observe:** The checkout stays put. Compare the [sequencer](../src/cmd/replay.rs) with Git `rebase`, which exposes conflicts in the index.
 - **Recover:** Continue with a resolution or abort the unpublished plan. **Review:** Why does changing only a parent change a commit ID?
 
 ### 15. Interactive replay
@@ -156,10 +156,10 @@ Each chapter follows the same steps: **prerequisite → prediction → linked ex
 
 ### 18. Protocol and capstone
 
-- After 7, 10 and 16, predict which local name changes on fetch. Run [transfer](internals-transfer.md) with `python3 scripts/check_internals.py --only transfer`.
-- **Observe:** Fetch updates `refs/remotes/origin/<branch>` without moving HEAD or editing files. Compare the [protocol client](../src/transport.rs) with Git `ls-remote --symref` for the peer's branch ID.
+- After 7, 10, 14 and 16, predict which local name changes on fetch. Run [transfer](internals-transfer.md) with a trusted local bare peer.
+- **Observe:** Fetch updates `refs/remotes/origin/<branch>` without moving HEAD or editing files. Match the tracking ID written by the [protocol client](../src/transport.rs) to Git `rev-parse main` on the peer.
 - **Recover:** If push confirmation is lost, list the peer's refs again before deciding whether to retry. **Review:** Which side chooses the commit and which name receives it?
 
-**Final practice:** Follow the [create, edit, rescue and check exercise](internals-transfer.md) with your own file. Keep a list of the saved ID, restored text and peer tip. Explain which checks confirm content, which confirm history and which confirm transfer.
+**Final practice:** Repeat the capstone with your own disposable file. Keep a list of the saved ID, restored text and peer tip. Explain which checks confirm content, which confirm history and which confirm transfer.
 
-**Limits:** Use only a trusted local bare peer. `ls-remote` lists names, `clone` creates a new directory, `fetch` takes an explicit branch, and `push` sends the current tip to the named destination branch. These exercises don't cover network services or untrusted inputs. See [readiness](readiness.md) for scope and [usability](usability.md) for a separate human study protocol. Passing a lab doesn't measure how easily someone learns the workflow.
+**Limits:** Use only a trusted local bare peer. Check [which names each command moves](internals-transfer.md#scope-and-prerequisites) before publishing. These exercises don't cover network services or untrusted inputs. See [readiness](readiness.md) for scope and [usability](usability.md) for a separate human study protocol. Passing a lab doesn't measure how easily someone learns the workflow.

@@ -6,7 +6,7 @@ Read [the record codec](../src/index.rs), [the worktree reader](../src/work.rs) 
 
 A simple status implementation opens each file, reads its bytes and hashes its Git blob. For N paths and B bytes this consumes O(B) content I/O even in a clean tree. Git's first 40 entry bytes include ctime and mtime pairs, device, inode, mode, owner, group and size, ten big-endian words. A match can spare the read. But a same-size overwrite between two clock ticks might also match. This is the racy Git problem.
 
-Run these commands in a fresh practice directory with a configured cogit identity:
+Run these commands in a fresh, initialized disposable CoGit repository with a configured identity:
 
 ```sh
 mkdir left right
@@ -29,7 +29,7 @@ A rewrite can advance the index timestamp without reading every working file. Be
 
 ## Can we reuse an index subtree?
 
-The naive `write-tree` serializes every directory every time. Git stores a `TREE` extension: component name, NUL, decimal entry count, space, decimal child count, LF, a 20- or 32-byte ID, then the children recursively. A negative count (`-1`) means **no ID follows**. Children may still have valid IDs. A child lookup uses length then name bytes, not the tree object's directory-aware sort order.
+Continue in the same repository. Unlike the stat check above, `write-tree` reads the index, not your working edits. Without a cache it serializes every directory every time. Git stores a `TREE` extension: component name, NUL, decimal entry count, space, decimal child count, LF, a 20- or 32-byte ID, then the children recursively. A negative count (`-1`) means **no ID follows**. Children may still have valid IDs. A child lookup uses length then name bytes, not the tree object's directory-aware sort order.
 
 ```sh
 cogit write-tree --stats

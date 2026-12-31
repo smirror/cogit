@@ -10,7 +10,7 @@ cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real file
 
 **Upgrading from 0.2.0?** Back up the entire worktree and `.cogit`, then install **0.2.1 or later** before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. See the [safety fixes](CHANGELOG.md#safety-fixes).
 
-**Source version: 0.16.0 (unreleased).** Compare the [changelog](CHANGELOG.md) with the [published releases](https://github.com/smirror/cogit/releases) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
+**Source version: [0.16.0](https://github.com/smirror/cogit/releases/tag/v0.16.0).** This release is for local learning and experiments, not a stability guarantee. Check the [changelog](CHANGELOG.md) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
@@ -26,10 +26,10 @@ export PATH="$PWD/bin:$PATH"
 
 The `export` makes `cogit` available in this shell after you change directories. To install it for your user instead, run `cargo install --path . --locked` and put Cargo's bin directory (usually `~/.cargo/bin`) on your `PATH`.
 
-Try a first commit in an empty practice directory. Set your identity once per repository:
+Try a first commit in an empty practice directory. Check the printed path before running `init`; stop if setup fails. Set your identity once per repository:
 
 ```bash
-cd "$(mktemp -d)"
+practice=$(mktemp -d "${TMPDIR:-/tmp}/cogit.XXXXXXXX") && cd "$practice" && pwd
 cogit init
 cogit config user.name "cogit Demo"
 cogit config user.email demo@example.com
@@ -58,7 +58,7 @@ Next save: current tracked contents and removals across the repository.
 040c40b5bc22f5a57020097044b94cb4bd1e1956 First commit
 ```
 
-`cogit config --list` shows the identity saved in `.cogit/config`. It does not change your Git settings. See [configuration](docs/config.md) for overrides and removal. The practice directory remains available for inspection; use `pwd` to find it and `cd -` to return to the source root.
+`cogit config --list` shows the identity saved in `.cogit/config`. It does not change your Git settings. See [configuration](docs/config.md) for overrides and removal. Stay in this directory for [local history](#try-the-local-history). When finished, use `pwd` to identify the practice directory and `cd -` to return to the source root. Remove only the practice directory once you no longer need it.
 
 ### Everyday commands
 
@@ -83,7 +83,7 @@ Next save: current tracked contents and removals across the repository.
 | See the parent graph | `cogit log --graph` |
 | Inspect repository integrity without repairing it | `cogit check`, `cogit check --full` |
 
-**Track once, then just save.** `track` registers a name, not a version. Edit `hello.txt` again, then run `cogit save "Update greeting"`. The current contents are saved. New files stay out until you track them. `track .` registers all currently present, non-ignored files under this directory, not files you create later. See [tracking and selective saves](docs/tracking.md).
+**Track once, then just save.** `track` registers a name, not a version. As an **alternative** to the local history example, edit `hello.txt` again, then run `cogit save "Update greeting"`. The current contents are saved. New files stay out until you track them. `track .` registers all currently present, non-ignored files under this directory, not files you create later. See [tracking and selective saves](docs/tracking.md).
 
 Use [`amend` and `unsave`](docs/editing-saves.md) only on unpublished saves. Both keep a backup of the original commit. Run `cogit diff` before amending: even when you supply a message, `amend` includes all tracked changes.
 
@@ -237,7 +237,7 @@ Run `cogit --help` to list implemented commands or `cogit help <command>` for ar
 
 ## Implementation labs in this checkout
 
-Start with the [guided course](docs/course.md) or choose a lab below. See [what was verified](docs/readiness.md) and the separate [human usability study protocol](docs/usability.md).
+Start with the [guided course](docs/course.md). Use the [curriculum map](docs/curriculum.md) to connect each experiment with a prediction, Rust source, Git comparison and review question. See [what was verified](docs/readiness.md) and the separate [human usability study protocol](docs/usability.md).
 
 Use a separate disposable repository for each [lab](docs/internals.md). Start with a question, inspect the data before and after the command, then compare the Rust result with Git:
 
@@ -273,7 +273,7 @@ Worktree updates are **not atomic across files**. If an update stops partway thr
 
 ## Development and verification
 
-[`rust-toolchain.toml`](rust-toolchain.toml) pins Rust 1.101.0 and its components. [`Cargo.lock`](Cargo.lock) pins dependencies. Install Python 3 and a recent Git with reftable and `git refs verify` (tested with Git 2.54) to run the walkthrough checks. From the source root, run the same checks as CI:
+[`rust-toolchain.toml`](rust-toolchain.toml) pins Rust 1.101.0 and its components. [`Cargo.lock`](Cargo.lock) pins dependencies. Install Python 3.11+ and a recent Git with reftable and `git refs verify` (tested with Git 2.54). From the source root, start with these CI checks; the [implementation labs and upgrade](docs/testing.md#test-an-implementation-lab) run separately:
 
 ```sh
 cargo fmt --all -- --check

@@ -61,7 +61,7 @@ These are local observations, not a speed comparison with Git. The OS reported z
 
 ## 7. Compare with Git
 
-From the source root, run this in a shell. It creates a private empty repository and configures its identity. The conflict on `note` is intentional. Git only inspects this fixture.
+From the source root, run this in a shell. It creates a private empty repository and configures its identity. Here `A` changes `note` and `B` adds `extra`. The cherry-pick takes only `B`; after undo, the rebase starts with `A`, so the conflict on `note` is intentional. Git only inspects this fixture.
 
 ```sh
 cargo build --locked --release

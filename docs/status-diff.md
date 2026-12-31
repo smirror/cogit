@@ -34,11 +34,13 @@ A space means no change on that side. `A` means added, `M` modified, and `D` del
 | `M  note` | An edit is staged; the worktree matches it. |
 | ` D note` | A tracked file is missing on disk but still in the index. |
 | `D  note` | The deletion is staged. |
-| `?? note` | The file has not been staged. |
+| ` A note` | A newly tracked file is on disk but has no picked contents. |
+| ` ! note` | A newly registered file disappeared before its first save. |
+| `?? note` | The file is untracked. |
 
 No output on success means there are no reported changes. Ignored untracked files are not listed. For an unmerged index, use [ls-files --stage](staging.md#inspect-a-line-merge) instead of the two-column view. If a tracked file is missing by mistake, use [restore](restore.md) **before** staging the deletion.
 
-`cogit diff <revision>` compares a saved tree with the current tracked working files, even if there are picks. Try `cogit diff main --name-status` for a path summary. For an annotated tag, `diff` follows the tag to [the commit target](history.md#resolve-a-name). Do not combine a revision with `--cached`.
+`cogit diff <revision>` compares a saved tree with the current tracked working files, even if there are picks. After the [first save](commits.md), try `cogit diff main --name-status` for a path summary. Until then, `main` has no tree to compare. For an annotated tag, `diff` follows the tag to [the commit target](history.md#resolve-a-name). Do not combine a revision with `--cached`.
 
 cogit prints unified diffs for UTF-8 text. Content with a NUL or invalid UTF-8 gets a binary change notice instead. A mode change can appear without changed lines. The output is for review, not a full Git patch format.
 

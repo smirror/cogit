@@ -4,7 +4,7 @@
 
 ## Round trip
 
-Start in a fresh empty directory with a configured identity and a recent Git. All three directories below are disposable. `gc --apply` and reflog expiry are real maintenance operations.
+Start in a fresh empty directory with a configured identity and Git with reftable and `git refs verify` support. All three directories below are disposable. The expiry command only previews changes; `gc --apply` really replaces the object store.
 
 ```sh
 mkdir original

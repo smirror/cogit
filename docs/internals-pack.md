@@ -1,6 +1,6 @@
 # Pack the bytes without changing their IDs
 
-[Internals, step 5](internals.md) · [Loose objects](objects.md) · [Git pack format](https://git-scm.com/docs/gitformat-pack) · [Git pack-objects](https://git-scm.com/docs/git-pack-objects)
+[Implementation labs](internals.md) · [Loose objects](objects.md) · [Git pack format](https://git-scm.com/docs/gitformat-pack) · [Git pack-objects](https://git-scm.com/docs/git-pack-objects)
 
 A one-byte edit to a 128 KiB blob changes its ID. Storing both versions loose is simple: the ID gives a path, and each file has its own compressed stream. But the compressor cannot refer to bytes in the other file. Concatenating those streams saves directory entries, not much payload. Compressing the entire history as one stream makes reading the last object expensive.
 
@@ -22,7 +22,7 @@ The [pack API](../src/pack.rs) separates selection from storage. `loose_ids(repo
 
 ## Read a pack report
 
-The index orders objects by ID. The pack orders them by **byte offset**. To see why the distinction matters, run this in a fresh, initialized disposable cogit repository with the release CLI on PATH. No commit or identity is needed.
+The index orders objects by ID. The pack orders them by **byte offset**. To see why the distinction matters, run this in a fresh, initialized disposable cogit repository with the release CLI on PATH. Use Python 3.9 or newer for `randbytes`. No commit or identity is needed.
 
 ```sh
 python3 -c 'import random,sys; sys.stdout.buffer.write(random.Random(1).randbytes(8192))' >sample

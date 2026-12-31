@@ -2,7 +2,7 @@
 
 [Feature guides](README.md) · Step 2 · [Previous: Repository](repository.md) · [Next: Staging](staging.md)
 
-A blob stores file contents, not a filename or permissions. In the initialized practice directory, compare the ID you calculate with the ID Git calculates independently.
+A blob stores file contents, not a filename or permissions. In the empty worktree from [Repository](repository.md), use the default SHA-1 format. Keep this shell open through [Restore](restore.md): later steps reuse variables such as `$tree`. Compare the ID you calculate with the ID Git calculates independently.
 
 ```sh
 printf 'A\n' > note
@@ -18,7 +18,7 @@ Expect `blob`, `2`, then `A` followed by a newline. `hash` is an alias for `hash
 
 ## From bytes to an ID
 
-For `note`, the bytes being hashed are `blob 2\0A\n`, where `\0` is one NUL byte. The [object ID](internals-hash.md) (SHA-1 by default) is calculated before compression. The store compresses the complete header and body with zlib and uses the first two hexadecimal digits as a directory under `.cogit/objects/`, with the remaining 38 as the filename.
+For `note`, the bytes being hashed are `blob 2\0A\n`, where `\0` is one NUL byte. The [object ID](internals-hash.md) (SHA-1 by default) is calculated before compression. The store compresses the complete header and body with zlib and uses the first two hexadecimal digits as a directory under `.cogit/objects/`, with the remaining digits as the filename (38 for SHA-1, 62 for SHA-256).
 
 The store limits object bodies to 128 MiB. Reads check the type, size, compressed stream boundary, and ID of the decompressed bytes. A truncated stream or trailing bytes are errors. A corrupt object at the destination is not silently replaced.
 

@@ -13,7 +13,7 @@ cogit cat-file -p HEAD
 test "$(git --git-dir=.cogit rev-parse HEAD^)" = "$first"
 ```
 
-The log shows `record B` followed by `record A`. The `parent` line in the second commit points to the first. The last command uses **Git**, not cogit, because `HEAD^` is a Git revision expression.
+The log shows `record B` followed by `record A`. The `parent` line in the second commit points to the first. To inspect that first commit with cogit in this shell, use `cogit show "$first"`. The last command uses **Git**, not cogit, because `HEAD^` is a Git revision expression.
 
 ## Inspect one save
 

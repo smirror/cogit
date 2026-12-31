@@ -1,6 +1,6 @@
 # Which objects can a collector forget?
 
-[Internals, step 6](internals.md) · [Pack format](internals-pack.md) · [Ref storage](internals-refs.md) · [Undo and shelves](operations.md)
+[Implementation labs](internals.md) · [Pack format](internals-pack.md) · [Ref storage](internals-refs.md) · [Undo and shelves](operations.md)
 
 A shelf can be the only copy of an edit. It is not in a commit, the current index or the working file. A collector that gets its roots wrong can pass `git fsck` and still make `cogit unshelve` lose data.
 

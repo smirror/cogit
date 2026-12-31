@@ -4,7 +4,7 @@ A per-pack index can tell you where an ID lives **inside one pack**. With P pack
 
 ## Compare the two levels
 
-Use an empty disposable directory with an identity. `pack` leaves existing copies in place. The second pack therefore repeats IDs from the first.
+Use an empty disposable directory with an identity. `pack` leaves existing copies in place. The second pack therefore repeats IDs from the first. Count the pack indexes before collection, then compare the first commit’s bytes afterward. The [lookup trace](#trace-the-lookup) explains why duplicate copies need only one row; the shell example does not count rows.
 
 ```sh
 cogit init

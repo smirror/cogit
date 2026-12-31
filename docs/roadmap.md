@@ -23,7 +23,7 @@
 
 - **0.15 — change the hash by copying.** [Conversion](internals-convert.md) rebuilds objects in dependency order and translates the operation history into a separate repository.
 
-- **0.16 — follow a branch across a pipe (local candidate).** [Transfer](internals-transfer.md) separates discovery, fetching, integration and publishing. [Course](course.md) and [readiness](readiness.md) map the [next roadmap](https://github.com/smirror/cogit/issues/78) to experiments and open questions. No network service or 1.0 release is implied.
+- **[0.16](https://github.com/smirror/cogit/releases/tag/v0.16.0) — follow a branch across a local pipe.** [Transfer](internals-transfer.md) separates discovery, fetching, integration and publishing. [Course](course.md) and [readiness](readiness.md) map the [next roadmap](https://github.com/smirror/cogit/issues/78) to experiments and open questions. No network service or 1.0 release is implied.
 
 ## Choose a practice repository
 

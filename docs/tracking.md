@@ -2,7 +2,7 @@
 
 [Feature guides](README.md) · [Quick start](../README.md#quick-start) · [Commit internals](commits.md)
 
-After `init` and [identity setup](config.md), register each new file once. There is no need to select it again after you edit it.
+Use a separate practice repository for this exercise, not the one for [Objects](objects.md). After `init` and [identity setup](config.md), register each new file once. There is no need to select it again after you edit it.
 
 ```sh
 printf 'draft\n' > note
@@ -25,7 +25,7 @@ cogit
 cogit save 'Add extra'
 ```
 
-With no paths, `save` includes tracked edits, new registrations, removals and executable-bit changes across the whole repository, even from a subdirectory. To limit the save, put one or more tracked paths after the message. `cogit save 'This directory' .` saves only this directory and descendants. Other changes stay pending. An untracked file named explicitly is an error, not permission to start tracking it.
+With no paths, `save` includes tracked edits, new registrations, removals and executable-bit changes across the whole repository, even from a subdirectory. To limit the save, put one or more tracked paths after the message. `cogit save 'This directory' .` saves only this directory and descendants. In the example, `cogit` still lists `extra` after `Just the note`; the next save includes it. An untracked file named explicitly is an error, not permission to start tracking it.
 
 `track .` registers the files present under the current directory now. `track -A` covers the repository. Check the [ignore rules](staging.md#ignore-rules) before using either. New files created later still require `track`. Paths are literal; absolute paths, `..`, metadata paths and symlinks are not supported.
 
@@ -48,10 +48,10 @@ A file hidden by [sparse checkout](internals-sparse.md) is different: `save` kee
 
 An older `pick` or `add`, or native Git staging, can leave a specific version in the index. When the overview says **Picked for save**, `save` records that snapshot, not later edits. Review it with `diff --cached`. After saving, further edits use the normal tracking workflow. `commit -m` always records the index only. A pending removal alone does not select compatibility mode.
 
-Do not mix staged versions with new registrations. If both are present, inspect the versions before using `unpick <path>` on the staged paths. That drops their staged copies and leaves working files untouched; use `track` again for any new files you want to include. See [the index exercise](staging.md) for details.
+`save` with existing picks refuses a path list. It also refuses to mix picked versions with new registrations. If both are present, inspect the versions before using `unpick <path>` on the staged paths. That drops their staged copies and leaves working files untouched; use `track` again for any new files you want to include. See [the index exercise](staging.md) for details.
 
 ## What Git sees
 
-New registrations use Git's intent-to-add flag, like `git add -N`, with the empty blob ID. They are not empty files in the commit. In a flat index, cogit uses v3 for intent-to-add or skip-worktree entries and v2 when neither is needed. A [split index](staging.md) can store entries in a separate base; `ls-files --stage` still shows the combined result. `save` updates the index and branch under locks with a [recovery journal](recovery.md); it does not rewrite working files.
+New registrations use Git's intent-to-add flag, like `git add -N`, with the empty blob ID. They are not empty files in the commit. The default index switches from v2 to v3 for intent-to-add or skip-worktree flags. [Index v4](staging.md#on-disk) also supports both flags. A [split index](staging.md) can store entries in a separate base; `ls-files --stage` still shows the combined result. `save` updates the index and branch under locks with a [recovery journal](recovery.md); it does not rewrite working files.
 
 [Tracking implementation](../src/stage.rs) · [Git interoperability tests](../tests/tracking.rs)

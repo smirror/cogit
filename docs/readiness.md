@@ -1,6 +1,6 @@
 # What is ready after 0.15.0?
 
-**Decision: hold v1.0.0.** The local 0.16.0 candidate is for teaching with disposable repositories. This is not a published build. Passing the exercises demonstrates the listed behavior, not ease of use, general Git compatibility or production durability. The stable boundary still needs review.
+**Decision: hold v1.0.0.** [0.16.0](https://github.com/smirror/cogit/releases/tag/v0.16.0) was published for local learning and experiments in disposable repositories. Passing the exercises demonstrates the listed behavior, not ease of use, general Git compatibility or production durability. The stable boundary still needs review.
 
 ## Roadmap checkpoints
 
@@ -11,7 +11,7 @@
 | N4–N5 | [Single-branch push](../src/transport/push.rs), [response and storage faults](../scripts/lab_transfer.py), [reconciliation exercise](internals-transfer.md#capstone-create-edit-rescue-reconcile) | Creation and fast-forward only. Test rejection, alias protection, explicit integration, lost confirmation and exclusion of unrelated objects. Defer real networking, including SSH, to a separate design. |
 | [#76](https://github.com/smirror/cogit/issues/76) U1–U3 | [Guidance](../tests/ux_guidance.rs) and [before/after exercises](usability.md#automated-comparison-not-a-participant-study) | Retain compact `status`, explicit staging, exit codes and local save semantics. The overview and `context` are human-readable, not a stable machine format. |
 | U4 | [Facilitator script, scoring and blank sheet](usability.md) | **Open.** No participants or human measurements. Obtain informed consent, compare matched tasks, investigate mistakes and repeat affected tasks before making usability claims. |
-| [#77](https://github.com/smirror/cogit/issues/77) E1–E3 | [Learning path](course.md), [lab runner](../scripts/check_internals.py), [Git comparison tests](testing.md) | Introductory exercise, 17 existing implementation labs and the transfer capstone. Assess student understanding separately. |
+| [#77](https://github.com/smirror/cogit/issues/77) E1–E3 | [Curriculum map](curriculum.md), [learning path](course.md), [lab runner](../scripts/check_internals.py), [Git comparison tests](testing.md) | Introductory exercise and 18 implementation labs including the transfer capstone. Assess student understanding separately. |
 
 ## Evidence required before a stable release
 

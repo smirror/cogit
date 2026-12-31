@@ -4,7 +4,7 @@
 
 These guides follow the local Rust checkout. Check the [changelog](../CHANGELOG.md) for the first release of each feature. Version 0.2.1 predates the implementation labs. Use a separate disposable repository for each experiment, not the checkout itself.
 
-- **Learn by doing:** [Start the course](course.md) with a first save and file rescue, then test your predictions in 18 Rust and Git chapters.
+- **Learn by doing:** [Start the course](course.md) with a first save and file rescue. Use the [curriculum](curriculum.md) to trace the [feature guides](feature-map.md) and [18 labs](lab-map.md) to Rust and Git.
 - **Implement Git in Rust:** [Follow one file](#follow-the-file) into a commit and a two-branch merge. Then try the [implementation labs](internals.md): inspect the bytes, trace the algorithm and test where a shortcut would give a wrong answer.
 - **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
 - **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md) and [editing the last local save](editing-saves.md).
@@ -19,7 +19,7 @@ Start a fresh Bash session at the root of the source checkout on macOS or Linux.
 ```sh
 cargo build --locked
 export PATH="$PWD/target/debug:$PATH"
-practice=$(mktemp -d) && cd "$practice" && pwd
+practice=$(mktemp -d "${TMPDIR:-/tmp}/cogit.XXXXXXXX") && cd "$practice" && pwd
 ```
 
 ## Follow the file
@@ -35,6 +35,7 @@ practice=$(mktemp -d) && cd "$practice" && pwd
 | 7. [Branches](branches.md) | How is creating a branch different from switching to it? | `branch`, `switch` |
 | 8. [Merge](merge.md) | When does a merge need a second parent? | `merge` |
 | 9. [Restore](restore.md) | How do I get a missing file back? | `restore`, `restore --from` |
+| Finish with [integrity checks](check.md) | Can both readers walk the saved history? | `check --full`, `git fsck` |
 
 The merge exercise uses the default whole-path algorithm. In a **different** repository, compare [line merge and conflict stages](staging.md#inspect-a-line-merge) with [replaying a commit](commits.md#replay-a-change-onto-a-different-parent). Which command leaves unresolved entries in the index?
 

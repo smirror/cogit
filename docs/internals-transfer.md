@@ -74,6 +74,7 @@ peer fsck --strict
 cd ..
 git clone -q --no-local peer.git witness
 test "$(git -C witness rev-parse HEAD)" = "$final"
+cmp witness/menu writer/menu
 cmp witness/recipe misplaced
 cmp witness/drink writer/drink
 git -C witness fsck --strict

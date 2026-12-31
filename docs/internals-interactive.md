@@ -1,6 +1,6 @@
 # Edit the replay order without editing the checkout
 
-Changing a commit's parent changes its ID. Reordering two saved trees directly would also discard changes made by the new parent. Instead, identify the patch relative to each original parent and replay it onto the previous result. [Linear replay](internals-replay.md) already does that; interactive rebase makes the queue editable and adds stops.
+As in [linear replay](internals-replay.md), each change is relative to its original parent. Here you edit the queue and choose where to stop. Can you change the commit sequence without changing the final tree?
 
 **Only rewrite unpublished local history.** Back up the worktree and the entire `.cogit` directory. cogit has no remote tracking guarantee: `--unpublished` is your explicit assertion, not a discovery mechanism. Use a clean, fully populated branch and an unused filename for the plan. Do not start a new operation or change CLI versions while stopped.
 

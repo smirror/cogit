@@ -2,6 +2,8 @@
 
 Read the [decision rules](../../docs/save-cost-plan.md) and [results](../../docs/save-cost.md) first. Use a Unix host, Git, Python 3.11+ with assertions enabled, the pinned Rust toolchain and a fresh output directory. Run from the checkout root. Point `TMPDIR` at a private scratch directory on the device you want to measure, **not** an existing repository. Check space and I/O load before stepping up from 1k to 10k and 100k. The runner requires at least 4 GiB free before each timed fixture. The original run started with 32 GiB free. Do not run other benchmarks in parallel.
 
+This is a **historical protocol**, not a current-checkout lab. For the original comparison use a separate checkout of `69ab6f9a02a07d0f338637a06dd2157dd8dd89f1` and its scripts. Prepare the locked dependencies for both revisions before the offline builds. In particular, `variant.py --workers` expects a numeric cutoff in `src/snapshot.rs`; newer sources use a named constant. For a smaller exercise on current sources, see the [reference run](../../docs/internals.md#reference-run).
+
 ## Build and check the inputs
 
 ```sh

@@ -2,8 +2,11 @@
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+
+from check_guides import check_guides
 
 
 root = Path(__file__).resolve().parent.parent
@@ -32,7 +35,39 @@ def check_links():
     print(f"Local links and anchors: {count} PASS")
 
 
+def check_curriculum():
+    # A lab row pairs the course section (column 1) with its experiment (5).
+    docs = root / 'docs'
+    maps = ['curriculum.md', 'feature-map.md', 'lab-map.md']
+    lessons = {root / 'README.md', *docs.glob('*.md')} - {docs / name for name in maps}
+    covered = set()
+    topics = set()
+    chapters = []
+    for name in maps:
+        for line in (docs / name).read_text(encoding='utf8').splitlines():
+            if not line.startswith('| ['):
+                continue
+            cells = [part.strip() for part in line.split('|')[1:-1]]
+            if len(cells) != 9 or not all(cells) or not re.search(r'\]\(\.\./src/[^)]+\.rs\)', cells[6]):
+                raise SystemExit(f'Incomplete curriculum row in {name}: {line}')
+            for column in ([0, 4] if name == 'lab-map.md' else [0]):
+                link = re.search(r'\]\(([^)#]+\.md(?:#[^)]+)?)\)', cells[column])
+                if not link or link[1] in topics:
+                    raise SystemExit(f'Missing or repeated lesson in {name}: {cells[column]}')
+                topics.add(link[1])
+                covered.add((docs / link[1].partition('#')[0]).resolve())
+            if name == 'lab-map.md':
+                chapters.append(cells[0].split(']')[0].lstrip('['))
+    course = (docs / 'course.md').read_text(encoding='utf8')
+    if chapters != re.findall(r'^### (\d+\. .+)$', course, re.M):
+        raise SystemExit('Lab map and numbered course chapters differ')
+    if covered != lessons:
+        raise SystemExit(f'Check curriculum coverage: {sorted(lessons ^ covered)}')
+    print(f'Curriculum: {len(covered)} pages, {len(chapters)} numbered chapters PASS')
+
+
 check_links()
+check_curriculum()
 blocks = examples(root / "README.md", "sh")
 # The final block lists CI commands, including this script; don't recurse.
 if len(blocks) != 3 or any("sandbox=$(mktemp -d)" not in block for block in blocks[:2]):
@@ -78,17 +113,32 @@ with tempfile.TemporaryDirectory(prefix="cogit-readme-") as scratch:
     if "cargo install --path . --root . --locked" not in install:
         raise SystemExit("check the installation example")
     subprocess.run(["bash", "-eu", "-c", quick + operations + '''
+        test "${PWD%/*}" = "$TMPDIR"
         test "$(cat hello.txt)" = Hello
+        test "$(cogit status)" = ' A hello.txt'
         test "$(wc -l < greeting.txt)" -eq 2
         test "$(git --git-dir=.cogit rev-list --count HEAD)" = 2
     '''], cwd=home, env=env, check=True)
     print("Quick start and local history: PASS")
-    steps = "repository objects staging status-diff commits history branches merge restore check"
-    script = "\n".join(block for step in steps.split()
-                       for block in examples(root / "docs" / f"{step}.md", "sh"))
-    practice = home / "practice"
-    practice.mkdir()
-    subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", script], cwd=practice, env=env, check=True)
-    print(f"Feature guide sequence: {len(steps.split())} PASS ({binary})")
+    # The alternative in Everyday commands starts at the first save, not the move.
+    subprocess.run(["bash", "-eu", "-c", quick + r'''
+        test "${PWD%/*}" = "$TMPDIR"
+        printf 'Hello again\n' > hello.txt
+        printf 'Not tracked\n' > neighbor
+        cogit save "Update greeting"
+        g() { git --git-dir=.cogit --work-tree=. "$@"; }
+        test "$(g log -1 --format=%s)" = 'Update greeting'
+        test "$(g show HEAD^:hello.txt)" = Hello
+        test "$(g show HEAD:hello.txt)" = 'Hello again'
+        test "$(g ls-tree --name-only HEAD)" = hello.txt
+        g log --oneline -2
+        g show HEAD:hello.txt
+        cogit track .
+        printf 'Created later\n' > later
+        test "$(cogit ls-files)" = "$(printf 'hello.txt\nneighbor')"
+    '''], cwd=home, env=env, check=True)
+    print('Update greeting: PASS (current bytes, untracked neighbor excluded, track . is not persistent)')
+    check_guides(binary, zsh=shutil.which('zsh') is not None)
 if home.exists():
     raise SystemExit("temporary HOME not cleaned")
+print('PASS README practice directories and temporary HOME removed')

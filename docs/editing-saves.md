@@ -27,7 +27,7 @@ cogit show
 cogit show "$original"
 ```
 
-The first `show` displays `ready`. The second displays the original `draft`. The new commit keeps the original author, author timestamp and parent. It uses the current committer identity. A blank replacement message or an amendment that changes neither files nor message is rejected.
+The first `show` displays `ready`. The second displays the original `draft`. The new commit keeps the original author, author timestamp and parent list (empty for this first save). It uses the current committer identity. A blank replacement message or an amendment that changes neither files nor message is rejected.
 
 ```sh
 printf 'later edit\n' >> note

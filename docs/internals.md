@@ -2,7 +2,7 @@
 
 Start with the [walkthrough](README.md#follow-the-file) if you want to see the bytes before reading Rust. Then follow this sequence. The question is not “which command do I type?” but “what invariant makes this shortcut safe?” Native Git provides independent answers in tests. In the transfer lab it also runs the [local peer](../src/transport/peer.rs); the protocol client is Rust.
 
-For prerequisites, predictions, recovery steps and review questions for each lab, follow the [hands-on course](course.md).
+The [lab map](lab-map.md) pairs each [course](course.md) chapter with an experiment and its Rust implementation. The numbers below group related **data structures**; use the course numbers for the learning order.
 
 ## Source tours and experiments
 
@@ -38,11 +38,11 @@ At `69ab6f9a02a07d0f338637a06dd2157dd8dd89f1` the single-path writer already reu
 | 9 | Repository hash, ID widths, embedded indexes and recovery | `rev-parse --show-object-format`, `fsck --strict` | Mixed formats, damaged checksums, bytes per ID |
 | 10 | Advertise branches, transfer a pack and update a ref | `ls-remote --symref`, `fsck` | Lost push confirmation; compare peer tip, tracking ref and checkout |
 
-Use separate disposable repositories and an isolated HOME. Keep the parent, dates, identity and message fixed for byte comparisons. Compare legal order constraints rather than requiring identical tie breaking. For each example inspect both the happy path and the refusal path, including working bytes, modes, refs and index. Never try reclamation or history replacement in your source checkout. Derived data must be validated or ignored; unreadable authoritative data must stop a write.
+Keep the parent, dates, identity and message fixed for byte comparisons. Compare legal order constraints rather than requiring identical tie breaking. For each example inspect both the happy path and the refusal path, including working bytes, modes, refs and index. Never try reclamation or history replacement in your source checkout. Derived data must be validated or ignored; unreadable authoritative data must stop a write.
 
 ## Reference run
 
-On macOS arm64, Git 2.54.0 and Rust 1.101.0, the starting suite passed 112 tests. Run `cargo build --release --locked` at the baseline in a clean checkout. With an empty `target/internals` output directory, copy `target/release/cogit` to `target/internals/baseline`, then run:
+On macOS arm64, Git 2.54.0 and Rust 1.101.0, the starting suite passed 112 tests. Build `69ab6f9` in a separate clean checkout with `cargo build --release --locked`. Copy its `target/release/cogit` to `target/internals/baseline` in an **empty** output directory in the current checkout. This historical timing control is not the [0.15.0 upgrade fixture](readiness.md#reproduce-the-local-checks). Run both examples below from the current source root:
 
 ```sh
 python3 -B scripts/save_cost/run.py --case 100:1:normal:4 --case 1000:1:normal:6 --out target/internals/baseline.jsonl target/internals/baseline
@@ -59,7 +59,7 @@ cargo build --release --locked
 python3 -B scripts/lab_save.py target/internals/baseline target/release/cogit
 ```
 
-[The experiment](../scripts/lab_save.py) rotates four binaries or modes per iteration: baseline, checkout, instrumented checkout, and an experimental concurrent append in that same disposable instrumented build. It verifies the two new reflog entries plus the original save contract. Both measured policies still write and sync both logs. Eight warm medians after a complete warm-up, ms:
+[The experiment](../scripts/lab_save.py) rotates four binaries or modes per iteration: baseline, checkout, instrumented checkout, and an experimental concurrent append in that same disposable instrumented build. It checks the last entry in both reflogs on the newer builds, in addition to the original save contract. It prints JSONL to standard output; redirect it to a new file to keep the rows. Both measured policies still write and sync both logs. Eight warm medians after a complete warm-up, ms:
 
 | Paths | Baseline | Checkout | Serial log pair alone | Concurrent pair alone |
 | ---: | ---: | ---: | ---: | ---: |
