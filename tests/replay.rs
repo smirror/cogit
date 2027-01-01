@@ -1,15 +1,8 @@
 mod common;
 
-use common::{failure, success, Sandbox};
+use common::{failure, git, success, Sandbox};
 use std::fs;
 use std::process::Command;
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
-}
 
 fn head(s: &Sandbox) -> String {
     git(s, &["rev-parse", "HEAD"])

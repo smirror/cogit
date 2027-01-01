@@ -1,5 +1,5 @@
 mod common;
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, git, init, success, success_with_input, text as string, Sandbox};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,20 +7,6 @@ use std::path::{Path, PathBuf};
 const MERGE: [&str; 3] = ["merge", "--lines", "topic"];
 const STATE: &str = ".cogit/merge-state";
 const BOTH: &str = "ONE\ntwo\nthree\nfour\nFIVE\n";
-
-fn init() -> Sandbox {
-    let s = Sandbox::new();
-    success(s.cogit().arg("init"));
-    s
-}
-
-fn string(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap().trim_end().to_owned()
-}
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    string(success(s.git().args(args)))
-}
 
 fn tree(s: &Sandbox, path: &str, data: &str) -> String {
     let blob = string(success_with_input(

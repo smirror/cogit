@@ -1,5 +1,5 @@
 mod common;
-use common::{failure, interrupt_before_cursor, success, Sandbox};
+use common::{failure, git, interrupt_before_cursor, success, Sandbox};
 use std::fs;
 use std::process::Command;
 
@@ -8,12 +8,6 @@ const STATE: &str = ".cogit/replay-state";
 const CONTINUE: [&str; 2] = ["rebase", "--continue"];
 const ABORT: [&str; 2] = ["rebase", "--abort"];
 
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
-}
 fn tip(s: &Sandbox) -> String {
     git(s, &["rev-parse", "HEAD"])
 }

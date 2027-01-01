@@ -1,13 +1,8 @@
 mod common;
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, init, success, success_with_input, Sandbox};
 use sha1::{Digest, Sha1};
 use std::fs;
 
-fn init() -> Sandbox {
-    let s = Sandbox::new();
-    success(s.cogit().arg("init"));
-    s
-}
 fn index(s: &Sandbox) -> Vec<u8> {
     fs::read(s.work.join(".cogit/index")).unwrap()
 }

@@ -1,14 +1,7 @@
 mod common;
 
-use common::{failure, success, Sandbox};
+use common::{failure, git, success, Sandbox};
 use std::fs;
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
-}
 
 fn records(s: &Sandbox) -> usize {
     fs::read_dir(s.work.join(".cogit"))

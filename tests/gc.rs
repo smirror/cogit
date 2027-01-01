@@ -3,7 +3,7 @@ mod common;
 use cogit::object::{blob::Blob, ObjectId};
 use cogit::repository::Repository;
 use cogit::{gc, pack};
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, success, success_with_input, text, Sandbox};
 use rustix::fs::{flock, FlockOperation};
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
@@ -15,10 +15,6 @@ fn fixture() -> (Sandbox, Repository) {
     let s = Sandbox::new();
     let (repo, _) = Repository::init(&s.work).unwrap();
     (s, repo)
-}
-
-fn text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap().trim().to_owned()
 }
 
 fn store(repo: &Repository, data: &[u8]) -> ObjectId {

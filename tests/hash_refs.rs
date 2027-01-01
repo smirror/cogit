@@ -1,19 +1,7 @@
 mod common;
 
-use common::{failure, success, success_with_input, Sandbox};
+use common::{cogit, failure, git, success, success_with_input, text, Sandbox};
 use std::fs;
-
-fn text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap().trim_end().to_owned()
-}
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    text(success(s.git().args(args)))
-}
-
-fn cogit(s: &Sandbox, args: &[&str]) -> String {
-    text(success(s.cogit().args(args)))
-}
 
 // No index or worktree changes: alternate writers on the same empty-tree history.
 fn history(hash: &str, refs: &str) -> (Sandbox, String, String) {

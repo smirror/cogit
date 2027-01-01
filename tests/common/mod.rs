@@ -62,6 +62,30 @@ pub fn success(cmd: &mut Command) -> Vec<u8> {
     output.stdout
 }
 
+/// Command output as UTF-8, without the final newline.
+#[allow(dead_code)] // Some suites compare only bytes.
+pub fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap().trim_end().to_owned()
+}
+
+#[allow(dead_code)] // Some suites never need an independent Git reader.
+pub fn git(s: &Sandbox, args: &[&str]) -> String {
+    text(success(s.git().args(args)))
+}
+
+#[allow(dead_code)] // Most suites inspect the output through Git instead.
+pub fn cogit(s: &Sandbox, args: &[&str]) -> String {
+    text(success(s.cogit().args(args)))
+}
+
+/// A sandbox with an empty repository in the default format.
+#[allow(dead_code)] // Format and discovery suites initialize explicitly.
+pub fn init() -> Sandbox {
+    let s = Sandbox::new();
+    success(s.cogit().arg("init"));
+    s
+}
+
 #[allow(dead_code)] // Only binary-object integration tests send bytes to stdin.
 pub fn success_with_input(cmd: &mut Command, input: &[u8]) -> Vec<u8> {
     let mut child = cmd

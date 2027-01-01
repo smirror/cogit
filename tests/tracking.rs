@@ -1,12 +1,6 @@
 mod common;
-use common::{failure, success, Sandbox};
+use common::{failure, init, success};
 use std::fs;
-
-fn init() -> Sandbox {
-    let s = Sandbox::new();
-    success(s.cogit().arg("init"));
-    s
-}
 
 #[test]
 fn track_once_saves_current_bytes_not_untracked_neighbors() {

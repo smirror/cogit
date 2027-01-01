@@ -1,14 +1,8 @@
 mod common;
-use common::{failure, success, Sandbox};
+use common::{failure, init, success, Sandbox};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-fn init() -> Sandbox {
-    let s = Sandbox::new();
-    success(s.cogit().arg("init"));
-    s
-}
 
 fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut all = BTreeMap::new();

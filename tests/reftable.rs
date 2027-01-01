@@ -1,24 +1,10 @@
 mod common;
 
 use cogit::repository::Repository;
-use common::{failure, interrupt_before_cursor, success, success_with_input, Sandbox};
+use common::{cogit, failure, git, interrupt_before_cursor, success, success_with_input, Sandbox};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::sync::Barrier;
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
-
-fn cogit(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.cogit().args(args)))
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
 
 fn stack(s: &Sandbox) -> String {
     fs::read_to_string(s.work.join(".cogit/reftable/tables.list")).unwrap()

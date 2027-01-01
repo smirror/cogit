@@ -1,6 +1,6 @@
 mod common;
 
-use common::{failure, success, Sandbox};
+use common::{failure, git, success, Sandbox};
 use std::fs;
 
 fn setup() -> Sandbox {
@@ -10,13 +10,6 @@ fn setup() -> Sandbox {
     success(s.cogit().args(["track", "note"]));
     success(s.cogit().args(["save", "initial"]));
     s
-}
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
 }
 
 fn head(s: &Sandbox) -> String {
