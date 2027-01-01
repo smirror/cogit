@@ -40,6 +40,8 @@ cogit check --full
 g fsck --strict
 ```
 
+**Self-check:** Which Git checks show that `lunch` saved `Cold soup` but omitted `second`? Which comparisons show that restore brought back the right bytes without disturbing `Mint tea`? Next, predict what stays on disk and what gets saved in the [A/B staging exercise](../README.md#commit-what-you-staged). Use the [Rust selection logic](../src/stage.rs) to explain why picking A differs from tracking `first`.
+
 ## How to use each chapter
 
 Use the [lab map](lab-map.md) to choose a question or find a Rust file. Use the matching checkout and the [development prerequisites](../README.md#development-and-verification), plus Bash. Read the linked lab before running its shell examples. From the checkout root, `python3 scripts/check_internals.py --only index` builds the CLI and runs the chapter in temporary fixtures. Replace `index` with the linked chapter name below. For manual runs, follow the [lab setup](internals.md#source-tours-and-experiments); never experiment on your working repository.
@@ -83,6 +85,8 @@ Read the first bullet and make your prediction before revealing **Observe** and 
 - After 4 and [branching](branches.md), predict what happens when both sides replace the same line differently. Run [merge](internals-merge.md).
 - **Observe:** In the `story` conflict, the index holds base, ours and theirs instead of a resolved file. Match the [line merge](../src/cmd/merge/lines.rs) to Git `ls-files -u`.
 - **Recover:** Resolve and continue, or abort the paused merge. **Review:** What information does the base add to a two-way diff?
+
+**Self-check:** Before [replay](#14-replay), sketch the three index entries Git reports for `story`. Label each by its role in the Rust merge. When replay pauses on `note`, check whether the conflict appears in the same place. What would you inspect before choosing to continue or abort?
 
 ## Names and storage
 
@@ -160,6 +164,6 @@ Read the first bullet and make your prediction before revealing **Observe** and 
 - **Observe:** Fetch updates `refs/remotes/origin/<branch>` without moving HEAD or editing files. Match the tracking ID written by the [protocol client](../src/transport.rs) to Git `rev-parse main` on the peer.
 - **Recover:** If push confirmation is lost, list the peer's refs again before deciding whether to retry. **Review:** Which side chooses the commit and which name receives it?
 
-**Final practice:** Repeat the capstone with your own disposable file. Keep a list of the saved ID, restored text and peer tip. Explain which checks confirm content, which confirm history and which confirm transfer.
+**Final practice:** Repeat the capstone with your own disposable file. Predict when `drink` will appear. Use the restored copy and Git’s parent ID to show that replay kept your text and built on the peer’s commit. After the successful push, explain why the peer tip and local tracking ID still differ. Which Rust operation brings them back into agreement?
 
 **Limits:** Use only a trusted local bare peer. Check [which names each command moves](internals-transfer.md#scope-and-prerequisites) before publishing. These exercises don't cover network services or untrusted inputs. See [readiness](readiness.md) for scope and [usability](usability.md) for a separate human study protocol. Passing a lab doesn't measure how easily someone learns the workflow.

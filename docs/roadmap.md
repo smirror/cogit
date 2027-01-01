@@ -2,6 +2,20 @@
 
 [Feature guides](README.md) · [Changelog](../CHANGELOG.md) · [Supported formats](../README.md#compatibility)
 
+## What you can learn today
+
+The [course](course.md) follows one idea from a file on disk to a commit another repository can read. You can [predict the saved bytes](tracking.md#predict-the-next-save), [construct the objects yourself](../README.md#build-a-commit-by-hand), trace the [Rust implementation](lab-map.md) and [reconcile two writers](internals-transfer.md#capstone-create-edit-rescue-reconcile) using a trusted local Git peer. The goal is to explain the result with evidence from both tools, including what happens when a command fails.
+
+## Open questions
+
+| Question | What we know | What would answer it |
+| --- | --- | --- |
+| Can a learner explain the model? | The course includes predictions, Git comparisons and recovery exercises. | Ask a reader to explain an unfamiliar edit, trace it to Rust and show which bytes can be restored. |
+| Is the workflow easier to use than Git? | [Scripted tasks](usability.md#automated-comparison-not-a-participant-study) verify program behavior, not human understanding. | Compare predictions, mistakes and recovery with [beginners and experienced Git users](usability.md). No participant results yet. |
+| What could a stable release promise? | [APFS and ext4 trials](readiness.md#linux-and-macos-results) exercised preservation and recovery with the same implementation. | Test a distinct candidate on both filesystems, including full-disk failures and upgrades from 0.16.0. Review the [proposed scope](compatibility.md#recommended-first-guarantee) and [release criteria](readiness.md#evidence-required-before-a-stable-release). |
+
+The lessons are available now. A 1.0 compatibility promise is a separate decision. The project does not aim to reproduce every Git command, and the local transfer exercise does not require a network service.
+
 ## Milestones
 
 - **0.1 — read the storage.** The [original learning plan](https://github.com/smirror/cogit/issues/30) covered loose objects, refs, the index, local branches and whole-file merges. Git can inspect the resulting repository with `--git-dir=.cogit`.
@@ -23,7 +37,7 @@
 
 - **0.15 — change the hash by copying.** [Conversion](internals-convert.md) rebuilds objects in dependency order and translates the operation history into a separate repository.
 
-- **[0.16](https://github.com/smirror/cogit/releases/tag/v0.16.0) — follow a branch across a local pipe.** [Transfer](internals-transfer.md) separates discovery, fetching, integration and publishing. [Course](course.md) and [readiness](readiness.md) map the [next roadmap](https://github.com/smirror/cogit/issues/78) to experiments and open questions. No network service or 1.0 release is implied.
+- **[0.16](https://github.com/smirror/cogit/releases/tag/v0.16.0) — follow a branch across a local pipe.** [Transfer](internals-transfer.md) separates discovery, fetching, integration and publishing. See the [project roadmap](https://github.com/smirror/cogit/issues/78) for the related CLI and teaching work.
 
 ## Choose a practice repository
 

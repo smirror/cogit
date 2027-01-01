@@ -6,12 +6,12 @@ These guides follow the local Rust checkout. Check the [changelog](../CHANGELOG.
 
 - **Learn by doing:** [Start the course](course.md) with a first save and file rescue. Use the [curriculum](curriculum.md) to trace the [feature guides](feature-map.md) and [18 labs](lab-map.md) to Rust and Git.
 - **Implement Git in Rust:** [Follow one file](#follow-the-file) into a commit and a two-branch merge. Then try the [implementation labs](internals.md): inspect the bytes, trace the algorithm and test where a shortcut would give a wrong answer.
-- **Compare with Git:** Run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
+- **Compare with Git:** [Predict which edit gets saved](tracking.md#predict-the-next-save), run the [self-cleaning walkthroughs](../README.md#compare-with-git) or [find a test by feature](testing.md).
 - **Use cogit:** Start with the [quick start](../README.md#quick-start), then try [tracking and selective saves](tracking.md) and [editing the last local save](editing-saves.md).
 - **Keep work safe:** [Move and restore files](restore.md), [undo and shelve](operations.md), or [check repository integrity](check.md).
 - **Set up the CLI:** [Identity scopes](config.md), [help, compatibility and completions](cli.md).
 - **Plan an upgrade:** Check the [draft compatibility contract](compatibility.md) and [evidence by source version](compatibility.md#upgrade-evidence-by-source-version) before writing to a copy.
-- **Follow the project:** [Roadmap and maintenance](roadmap.md) · [Changelog](../CHANGELOG.md).
+- **Check the evidence:** [Linux and macOS results](readiness.md#linux-and-macos-results) · [Open questions](roadmap.md#open-questions) · [Changelog](../CHANGELOG.md).
 
 ## Set up a practice directory
 
@@ -52,7 +52,7 @@ The merge exercise uses the default whole-path algorithm. In a **different** rep
 
 [Local operations](operations.md) record changes to these three states separately from Git commits. `undo` and `redo` can move refs, change tracking or write files, depending on the operation.
 
-Ordinarily `track` registers a path and `save` reads its current bytes. The index exercise uses the compatibility commands `pick` and `unpick` to show how Git can also select a specific version. `restore` copies a saved or explicitly picked version back to disk.
+Ordinarily `track` registers a path and `save` reads its current bytes. The index exercise uses the compatibility commands `pick` and `unpick` to select a version or undo that selection. When the index holds a picked change, `save` records the picked snapshot instead of later edits. `restore` copies a saved or explicitly picked version back to disk.
 
 ## Further reading
 

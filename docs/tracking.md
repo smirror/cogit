@@ -44,6 +44,22 @@ If you delete a previously saved file outside cogit, `save` normally records the
 
 A file hidden by [sparse checkout](internals-sparse.md) is different: `save` keeps its indexed version even though the file is absent. Use `cogit sparse-checkout disable` to bring skipped files back.
 
+## Predict the next save
+
+Git's `git add note` puts a version of `note` in the index. A plain `git commit -m 'message'` takes its snapshot from that index. In cogit you can separate two decisions: **which paths belong in the project** (`track`) and **which version to record** (`pick` if you want to select one in advance).
+
+Suppose `note` contains `A` when you run the first command. You then replace its contents with `B` before saving. Assume no other changes, and run each row independently. What will `HEAD:note` contain?
+
+| Starting point | Before editing | After editing | Result | File on disk |
+| --- | --- | --- | --- | --- |
+| New file in Git | `git add note` | `git commit -m demo` | `A` | `B` |
+| New file in cogit | `cogit track note` | `cogit save demo` | `B` | `B` |
+| New file in cogit | `cogit pick note` | `cogit save demo` | `A` | `B` |
+| Already saved as `A` | `cogit pick note` | `cogit save demo` | `B` | `B` |
+| Already saved as `A` | `cogit pick note` | `cogit commit -m demo` | Refuses; still `A` | `B` |
+
+The last two rows start from the same state. Picking `A` adds no change to the index relative to HEAD. `save` therefore reads the edited file, while `commit` finds nothing staged. The [walkthrough](../README.md#commit-what-you-staged) tests both decisions, using `B` and `C` for the second edit. In a cogit practice repository, compare `git --git-dir=.cogit show HEAD:note` (saved) with `git --git-dir=.cogit show :note` (indexed) and the file on disk.
+
 ## Existing picks
 
 An older `pick` or `add`, or native Git staging, can leave a specific version in the index. When the overview says **Picked for save**, `save` records that snapshot, not later edits. Review it with `diff --cached`. After saving, further edits use the normal tracking workflow. `commit -m` always records the index only. A pending removal alone does not select compatibility mode. Neither does picking a file that still matches HEAD: if that is the only pick and you then edit the file, `save` records the edit. It is the [difference between the index and HEAD](../src/stage.rs), not a record of invoking `pick`, that matters.

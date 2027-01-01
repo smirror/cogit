@@ -6,6 +6,12 @@ Use this procedure when cogit reports **`unfinished worktree update`** after a f
 
 In the local labs, `.cogit/merge-state` and `.cogit/replay-state` describe paused operations. Keep them. For an ordinary conflict, follow the [line merge](staging.md#inspect-a-line-merge) or [replay](commits.md#replay-a-change-onto-a-different-parent) instructions with the command that stopped. If cogit also reports an unfinished worktree update, back up and recover that update first.
 
+## Did the save finish?
+
+A failed command and a missing commit are different problems. In the [closed-pipe trials](readiness.md#linux-and-macos-results), `save` moved the branch successfully but could not print the result. Running it again could save a later edit you meant to keep separate.
+
+If the only error was writing output, **inspect before retrying**. Use `cogit log --oneline` to locate the tip, `cogit show` to check its parent and changes, and `cogit status` to identify edits still on disk or in the index. Compare the tip with the ID from before the command if you have it. A repeated message alone does not identify a commit. If the expected save is present, do not repeat it. If the outcome is unclear or an update is unfinished, preserve the state first. Output failure alone is not a reason to run `recover`.
+
 ## Before you write anything
 
 1. Stop Git, cogit, editors, and other writers. Back up the entire working directory **including `.cogit`** to a separate location. Keep any files created after the interruption.
