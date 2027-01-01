@@ -27,7 +27,7 @@ For [#77](https://github.com/smirror/cogit/issues/77), review the [minimum local
 
 ## Local rehearsal on 0.16.0 sources
 
-**Partial evidence, not a pass for a future candidate.** On macOS 27.3.1 arm64, a case-folding APFS scratch directory passed hard-link, locking, replacement and exclusive-rename probes. Separate offline debug builds of [main at 288f7ea](https://github.com/smirror/cogit/commit/288f7eaa1c0a84a3253e1edf3e2a2f031fb64b7d) and [the 0.16.0 tag](https://github.com/smirror/cogit/commit/1434e0620be8e63314b8726bd85cb68b31105b4c) with Rust 1.101.0 produced **identical binaries**. The restored-copy trials check the procedure, not cross-version compatibility.
+**Earlier macOS results, not a pass for a future candidate.** On macOS 27.3.1 arm64 with Git 2.54.0, a case-folding APFS scratch directory passed hard-link, locking, replacement and exclusive-rename probes. Separate offline debug builds of [rehearsal revision 288f7ea](https://github.com/smirror/cogit/commit/288f7eaa1c0a84a3253e1edf3e2a2f031fb64b7d) and [the 0.16.0 tag](https://github.com/smirror/cogit/commit/1434e0620be8e63314b8726bd85cb68b31105b4c) with Rust 1.101.0 produced **identical binaries**. The restored-copy trials check the procedure, not cross-version compatibility.
 
 | Part of the [plan](#preservation-tests) | Observed on disposable default SHA-1/files stores |
 | --- | --- |
@@ -35,7 +35,18 @@ For [#77](https://github.com/smirror/cogit/issues/77), review the [minimum local
 | Refusal and lost output | Checked 56 lock or damaged-data cases across both producers, plus an initialization collision. The [prepared Git writer](../scripts/check_save_interop.py) blocked both path-limited and ordinary saves in separate trials; retry used Git's new tip. In eight closed-pipe cases the save reported failure **after** publication. Inspection matched the successful control; no second save was needed. |
 | Interruption | On instrumented copies of `288f7ea`, 56 child-process kills covered journal, changed index, branch and cursor writes where applicable. Separate recovery copies retained later edits. Eight further kills bracketed local identity replacement. Two interrupted initializations were preserved for comparison while initialization and a first save succeeded in new directories. |
 
-These are process failures, not power cuts. **Still open:** the Linux/ext4 runs, actual space exhaustion at the planned points on both filesystems, and the complete P0 and P1 matrix with a distinct, pinned candidate. A successful restore says nothing about downgrading rewritten data.
+## Linux and macOS results
+
+**All 145 Linux/ext4 cases met their expectations.** The comparison used the earlier APFS records above, not a new macOS run. The eight groups were 12 save/restore cases, 56 lock or corruption cases, one initialization collision, two conflicts with a prepared Git writer, eight closed pipes, 56 journal interruptions, eight identity interruptions and two initialization interruptions. In all eight pipe cases `save` exited 1 after publication. Inspect history before retrying.
+
+- **135 cases matched on the recorded comparison fields**, not necessarily every byte on disk.
+- **10 successful writes matched semantically:** saved and indexed bytes and pending edits agreed, but the SHA-256 of `.cogit/index` differed after Git inspection. In a separate Linux replay, `git diff --name-only` changed only the index stat cache and checksum. The original APFS index files were unavailable, so the cause there is unknown. The environments differed by more than filesystem.
+
+**Rehearsal setup.** Alpine 3.24.4 (Linux 6.18.15 aarch64, Git 2.54.1, Rust/Cargo 1.96.1) used guest-local, case-sensitive ext4, not a shared or overlay mount. Locking, hard-link, replacement and exclusive-rename probes passed. Both revisions above were built separately in debug mode with `cargo build --locked --offline -j1`. Product sources and dependencies were the same; the two ordinary binaries were identical **within each OS**. Only disposable builds injected process kills; recovery used ordinary binaries. The [protocol below](#preservation-tests) describes what to repeat; the [local checks](#reproduce-the-local-checks) do not replay this matrix.
+
+**Failed attempts and reruns.** Alpine 3.23 with Rust 1.91.1 could not compile `array_windows`; the newer toolchain required no product change. The first supplementary Linux inspection failed when the index changed. The rerun gave Git diff commands byte-identical index copies via `GIT_INDEX_FILE` and retained the full before/after comparison. Seven Linux rechecks strengthened five refusal snapshots and two first-save checks after interrupted initialization. Neither failed attempt counted as a pass; rechecks added no cases or macOS observations.
+
+**Stable release remains on hold.** This tested restoration, not cross-version migration, downgrade or power loss. No guarantee changes. Complete P0 and P1 with a distinct pinned candidate on both filesystems, including direct migration from 0.16.0 and real `ENOSPC` at the planned points. The [release checks](#evidence-required-before-a-stable-release) still apply; U4 participant testing remains separate and open.
 
 ## Preservation tests
 

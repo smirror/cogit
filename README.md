@@ -1,16 +1,22 @@
 # cogit
 
-cogit is a small version control system for learning how to implement Git in Rust. Stage a file, change it again, and see exactly which bytes end up in a commit. Then build the objects by hand, follow the Rust implementation and compare its output with Git.
+cogit is a small version control system for learning how Git works by implementing it in Rust. It uses Git objects and refs, but tries a different everyday workflow: register a file once, then save its current contents. You can also stage an exact version and use Git itself to check which bytes were saved.
 
 cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real files when you switch branches, restore a file, or merge. Use a disposable directory, not a working copy you depend on.
 
-[Feature guides](docs/README.md) · [Implementation labs](docs/internals.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap and maintenance](docs/roadmap.md) · [Changelog](CHANGELOG.md)
+- **New to version control?** [Save your first file](#quick-start), then [rescue a missing file](docs/course.md#first-save-and-rescue) in a fresh practice directory.
+- **Already use Git?** [Predict what gets committed](docs/tracking.md#predict-the-next-save) after a second edit, then [check the result with Git](#commit-what-you-staged).
+- **Reading the Rust?** [Build a commit by hand](#build-a-commit-by-hand), then follow the [18 implementation labs](docs/course.md) from the index to a local transfer.
+
+[Feature guides](docs/README.md) · [Compatibility](#compatibility) · [Recovery](docs/recovery.md) · [Roadmap and maintenance](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 
 ## Project status
 
 **Upgrading from 0.2.0?** Back up the entire worktree and `.cogit`, then install **0.2.1 or later** before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. See the [safety fixes](CHANGELOG.md#safety-fixes).
 
 **Source version: [0.16.0](https://github.com/smirror/cogit/releases/tag/v0.16.0).** This release is for local learning and experiments, not a stability guarantee. Check the [changelog](CHANGELOG.md) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
+
+The [macOS and Linux trials](docs/readiness.md#linux-and-macos-results) checked which data survived failed saves and interrupted updates. They did not test migration to a different implementation or establish that people find cogit easier to use than Git.
 
 If you find a problem, [open an issue](https://github.com/smirror/cogit/issues/new) with your operating system, `cogit --version`, and a minimal example using disposable files. Include `git --version` if the two tools disagree. Do not attach a private worktree or `.cogit` directory.
 
@@ -68,8 +74,8 @@ Next save: current tracked contents and removals across the repository.
 | Start tracking a new file | `cogit track <path>` |
 | Stop tracking a file but keep it on disk | `cogit forget <path>` |
 | Review tracked changes since the last save | `cogit diff` |
-| Record all tracked changes | `cogit save "message"` |
-| Record just one file or directory | `cogit save "message" <path>` |
+| Save tracked changes, or just the picked versions if present | `cogit save "message"` |
+| Save one tracked file or directory when nothing is picked | `cogit save "message" <path>` |
 | Inspect the last save or an earlier one | `cogit show` or `cogit show <revision>` |
 | Fold all tracked changes into the last local save | `cogit amend` or `cogit amend "new message"` |
 | Undo the last local save but keep working files | `cogit unsave` |
@@ -87,7 +93,7 @@ Next save: current tracked contents and removals across the repository.
 
 Use [`amend` and `unsave`](docs/editing-saves.md) only on unpublished saves. Both keep a backup of the original commit. Run `cogit diff` before amending: even when you supply a message, `amend` includes all tracked changes.
 
-Upgrading? If the overview says **Picked for save**, a previous `pick`, `add` or Git operation has already selected content. cogit preserves that version for the next save instead of replacing it with later edits. See [compatibility](docs/tracking.md#existing-picks).
+**Check the overview before saving.** If it says **Picked for save**, the next save records the selected versions, leaving later edits on disk. Picking a file identical to the last save does not by itself select a change. See [existing picks](docs/tracking.md#existing-picks).
 
 ### Try the local history
 
@@ -167,10 +173,23 @@ cargo build --locked
   remaining=$("$cogit" status)
   test -z "$remaining"
   git --git-dir=.cogit --work-tree=. fsck --full --strict
+
+  # This time the picked version (B) already matches HEAD.
+  before=$("$cogit" rev-parse HEAD)
+  "$cogit" pick note
+  printf 'C\n' > note
+  if "$cogit" commit -m 'nothing staged'; then exit 1; else test "$?" -eq 1; fi
+  test "$("$cogit" rev-parse HEAD)" = "$before"
+  test "$(git --git-dir=.cogit show :note)" = B
+  test "$(cat note)" = C
+  "$cogit" save 'record C'
+  test "$(git --git-dir=.cogit show HEAD:note)" = C
 )
 ```
 
 Read `status` from left to right: the first column compares the last commit with the index, and the second compares the index with the files on disk. After the first commit, the `A` in `AM note` disappears because the addition is now part of the history. The `M` remains until you stage `B`.
+
+The final `commit -m` **should fail**: `B` is already in the last commit, so there is no staged change. The edit to `C` is still on disk. With no picked change, `save` reads that edit. The important question is [how the index differs from HEAD](docs/tracking.md#predict-the-next-save), not whether you ran `pick`.
 
 ### Build a commit by hand
 
@@ -214,7 +233,7 @@ The two commits point to the same tree. Their IDs differ because their parents a
 
 ## Find a feature
 
-Run `cogit --help` to list implemented commands or `cogit help <command>` for arguments. Invalid input and failed operations report an error on standard error and exit with a nonzero status.
+Run `cogit --help` to list implemented commands or `cogit help <command>` for arguments. A nonzero exit does not tell you whether a save reached history. If output failed, [check what was saved](docs/recovery.md#did-the-save-finish) before trying again.
 
 | Goal | Commands |
 | --- | --- |
