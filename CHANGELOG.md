@@ -1,8 +1,18 @@
 # Changelog
 
+## 0.17.0 — 2027-01-01
+
+### Learn which bytes survive a save
+
+- Use the [curriculum](docs/curriculum.md) to connect feature guides and 18 implementation labs to Rust source, Git comparisons and self-checks. [Predict the next save](docs/tracking.md#predict-the-next-save) and try the unchanged-pick example in the README.
+- Run `python3 scripts/check_readme.py` to check local links, curriculum coverage and executable guide examples. Regression tests also cover exit codes and edits after picking an unchanged file.
+- Review the [macOS and Linux preservation results](docs/readiness.md#linux-and-macos-results) on 0.16.0 sources and [check whether a save finished](docs/recovery.md#did-the-save-finish) before retrying after an output error.
+
+This milestone changes teaching materials and verification, not command behavior or on-disk formats. The [compatibility proposal](docs/compatibility.md) remains a draft.
+
 ## 0.16.0 — 2026-12-29
 
-### Learn a single-branch Git transfer locally (unreleased)
+### Learn a single-branch Git transfer locally
 
 - Use `ls-remote`, `clone`, `fetch` and `push` with a trusted, disposable local bare Git peer. No URLs, saved endpoints, implicit merges, forced updates or deletes. Push sends the current tip to the **named destination**. Check the peer if confirmation is lost.
 - The overview and `context` explain which contents a save would record, which edits remain and when to stop. Explicit staging and `status` output keep their existing semantics.

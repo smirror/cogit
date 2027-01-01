@@ -1,6 +1,6 @@
 # Draft compatibility contract
 
-**Proposal for [#77](https://github.com/smirror/cogit/issues/77), not a 1.0 guarantee.** The 0.16.0 CLI is for learning in disposable local repositories. The [supported subset](../README.md#compatibility) describes what the implementation can do today. This draft asks a narrower question: **what should a future release have to keep working?** See the [release decision](readiness.md) for open checks.
+**Proposal for [#77](https://github.com/smirror/cogit/issues/77), not a 1.0 guarantee.** The 0.17.0 checkout is for learning in disposable local repositories. The [supported subset](../README.md#compatibility) describes what the implementation can do today. This draft asks a narrower question: **what should a future release have to keep working?** See the [release decision](readiness.md) for open checks.
 
 For example, a fresh default repository, a tracked text file and a local save are **candidates**. Opening a SHA-256 repository and fetching from a local Git peer both work in specific experiments, but neither would be covered by that promise. A successful fetch says nothing about SSH support.
 
@@ -90,7 +90,7 @@ The destination here is the **0.16.0 source CLI** ([revision tested](https://git
 | 0.2.1 | Local smoke test: default SHA-1/files, one tracked file and one save; HEAD and file bytes matched | A second save on the copy retained the parent and passed `check --full` and Git `fsck --full` | The old CLI resolved the original tip on a fresh restore. No newer optional layouts tested. |
 | 0.3.0 through 0.14.0 | Unverified per release | Unverified per release | Retain each matching backup and binary. [Feature milestones](roadmap.md#milestones) are not upgrade tests. |
 | 0.15.0 | Default SHA-1/files, with a shelf in the lab and a separate one-file fixture | A new save on the one-file copy retained the old parent and bytes. The [upgrade exercise](../scripts/check_internals.py) checks index refresh and split, packed refs, GC, unshelve, undo, redo, `check --full` and Git `fsck --strict` | A fresh restore of the one-file backup opened with 0.15.0 at the original tip; the backup was unchanged. |
-| 0.16.0 | Current reference for [the exercises](testing.md), not a cross-version test | Current workflows only | A new executable with the same version string is not proof of identical behavior. Record the revision. |
+| 0.16.0 | Reference for the [preservation rehearsal](readiness.md#linux-and-macos-results), not a cross-version test | 0.16.0 workflows only | A new executable with the same version string is not proof of identical behavior. Record the revision. |
 
 **What the next candidate must prove.** No row above establishes a read or write with a future build. For 0.16.0 require a cleanly closed source repository (pending edits and selected bytes are allowed, an interrupted update is not). Prove inspection without conversion first, then a verified save on a separate restored copy. That forward write, **without changing hash or ref backend**, is the proposed migration. Prove rollback independently from the untouched backup. See [P0 and P1](readiness.md#preservation-tests).
 
