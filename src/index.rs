@@ -318,8 +318,7 @@ fn encode_records(
         );
         out.extend(*data);
     }
-    out.extend(hash.digest(&out).as_bytes());
-    Ok(out)
+    Ok(hash.seal(out))
 }
 fn logical(records: Vec<Record>) -> io::Result<Snapshot> {
     if records.iter().any(|r| r.stage != 0) {

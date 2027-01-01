@@ -1,12 +1,14 @@
 //! A packed file is one snapshot, not a second namespace. Never prune a
 //! loose tip before its replacement is visible, or expose a shadow on delete.
 use super::*;
+use crate::object::store::Stamp;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const PATH: &str = "packed-refs";
 const LIMIT: u64 = 16 * 1024 * 1024;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Packed(BTreeMap<String, (ObjectId, Option<ObjectId>)>);
 
 fn oid(hash: HashKind, raw: &str) -> io::Result<ObjectId> {
@@ -41,12 +43,46 @@ fn check_names<'a>(names: impl Iterator<Item = &'a String>) -> io::Result<()> {
     Ok(())
 }
 
+/// The last decoded version. Every lookup still opens the current file: a
+/// concurrent repack must not expose an older tip than the loose one it pruned.
+#[derive(Debug, Default)]
+pub(crate) struct Cache(Mutex<Option<(Stamp, Arc<Packed>)>>);
+
+impl Cache {
+    pub(super) fn read(&self, repo: &Repository) -> io::Result<Arc<Packed>> {
+        let Some(file) = open_packed(repo)? else {
+            return Ok(Arc::default());
+        };
+        let stamp = Stamp::of(&file.metadata()?);
+        let settled = stamp.settled();
+        let mut cached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((old, packed)) = &*cached {
+            if *old == stamp {
+                return Ok(Arc::clone(packed));
+            }
+        }
+        let packed = Arc::new(Packed::parse(repo, file)?);
+        *cached = settled.then(|| (stamp, Arc::clone(&packed)));
+        Ok(packed)
+    }
+}
+
+fn open_packed(repo: &Repository) -> io::Result<Option<File>> {
+    match regular(repo, PATH) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
+    }
+}
+
 impl Packed {
     pub(super) fn read(repo: &Repository) -> io::Result<Self> {
-        let file = match regular(repo, PATH) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            other => other?,
-        };
+        match open_packed(repo)? {
+            Some(file) => Self::parse(repo, file),
+            None => Ok(Self::default()),
+        }
+    }
+
+    fn parse(repo: &Repository, file: File) -> io::Result<Self> {
         let mut data = String::new();
         file.take(LIMIT + 1).read_to_string(&mut data)?;
         if data.len() as u64 > LIMIT || !data.ends_with('\n') || data.contains('\r') {

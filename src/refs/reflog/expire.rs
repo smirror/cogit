@@ -98,7 +98,6 @@ impl Repository {
         let live = reachable(self, &roots)?;
         let mut candidates = String::new();
         let mut keep = String::new();
-        let mut count = 0;
         let mut expired = Vec::new();
         for (i, e) in entries.iter().enumerate() {
             if let Some(reason) = cutoffs.reason(e, &live) {
@@ -109,15 +108,12 @@ impl Repository {
                     e.old, e.new, e.seconds, e.message
                 )
                 .unwrap();
-                count += 1;
-                if tables && apply {
-                    expired.push(i);
-                }
+                expired.push(i);
             } else if !tables {
                 keep.push_str(e.raw);
             }
         }
-        if apply && count != 0 {
+        if apply && !expired.is_empty() {
             if tables {
                 reftable::expire(self, &inspection, &name, &data, &expired)?;
             } else {
@@ -143,7 +139,8 @@ impl Repository {
         }
         let mode = if apply { "apply" } else { "dry-run" };
         Ok(format!(
-            "Reflog {name} {mode}: {count} of {} entries\n{candidates}",
+            "Reflog {name} {mode}: {} of {} entries\n{candidates}",
+            expired.len(),
             entries.len()
         ))
     }

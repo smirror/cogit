@@ -1,15 +1,11 @@
 mod common;
 
 use cogit::repository::Repository;
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, success, success_with_input, text, Sandbox};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
-
-fn text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap().trim_end().to_owned()
-}
 
 fn snapshot(s: &Sandbox) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();

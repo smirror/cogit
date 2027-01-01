@@ -45,13 +45,8 @@ struct Plan {
 
 fn mark(repo: &Repository, files: &Inventory) -> io::Result<Plan> {
     let mut roots = roots::collect(repo, files)?;
-    let mut all = pack::packed_ids(repo)?;
-    all.extend(pack::loose_ids(repo)?);
-    let store = repo.objects();
     let mut graph = BTreeMap::new();
-    for &id in &all {
-        // A corrupt loose copy must stop collection even when also packed.
-        let object = store.read(&id)?;
+    let mut add = |id: ObjectId, object: Object| {
         let mut edges = Vec::new();
         match &object {
             Object::Blob(_) => (),
@@ -69,6 +64,14 @@ fn mark(repo: &Repository, files: &Inventory) -> io::Result<Plan> {
             }
         }
         graph.insert(id, (object.kind(), edges));
+    };
+    // Parse each packed copy while its pack is loaded; a lookup by ID would
+    // load and verify the entire pack again for every object.
+    pack::visit(repo, &mut add)?;
+    let store = repo.objects();
+    for id in pack::loose_ids(repo)? {
+        // A corrupt loose copy must stop collection even when also packed.
+        add(id, store.read(&id)?);
     }
     let check = |id: &ObjectId, want: Option<&str>| {
         let (kind, _) = graph
@@ -96,8 +99,8 @@ fn mark(repo: &Repository, files: &Inventory) -> io::Result<Plan> {
             todo.extend(graph[&id].1.iter().map(|(id, _)| *id));
         }
     }
-    all.retain(|id| !keep.contains(id));
-    Ok(Plan { keep, garbage: all })
+    let garbage = graph.into_keys().filter(|id| !keep.contains(id)).collect();
+    Ok(Plan { keep, garbage })
 }
 
 /// Expiry needs the same closed-world integrity proof as GC, but never uses

@@ -167,6 +167,15 @@ impl Pack {
         self.entries.iter().map(|e| e.row.id)
     }
 
+    pub fn contains(&self, id: &ObjectId) -> bool {
+        self.entries.binary_search_by_key(id, |e| e.row.id).is_ok()
+    }
+
+    /// Memory retained for the compressed stream and its decoded tables.
+    pub fn size(&self) -> usize {
+        self.data.len() + self.entries.len() * (size_of::<Entry>() + size_of::<usize>())
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = Row> + '_ {
         self.entries.iter().map(|e| e.row)
     }

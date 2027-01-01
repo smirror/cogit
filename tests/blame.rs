@@ -1,18 +1,8 @@
 mod common;
 
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, init, success, success_with_input, text as id, Sandbox};
 use std::ffi::OsStr;
 use std::fs;
-
-fn id(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap().trim().to_owned()
-}
-
-fn init() -> Sandbox {
-    let s = Sandbox::new();
-    success(s.cogit().arg("init"));
-    s
-}
 
 fn save(s: &Sandbox, message: &str) -> String {
     success(s.cogit().args(["add", "-A"]));

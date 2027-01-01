@@ -46,6 +46,19 @@ impl HashKind {
         }
     }
 
+    /// Append the digest of `bytes`, the trailer used by Git and our records.
+    pub fn seal(self, mut bytes: Vec<u8>) -> Vec<u8> {
+        let id = self.digest(&bytes);
+        bytes.extend_from_slice(id.as_bytes());
+        bytes
+    }
+
+    /// The bytes before a correct trailer. Short input is just a mismatch.
+    pub fn unseal(self, bytes: &[u8]) -> Option<&[u8]> {
+        let (body, sum) = bytes.split_at(bytes.len().saturating_sub(self.len()));
+        (self.digest(body).as_bytes() == sum).then_some(body)
+    }
+
     pub fn from_slice(self, bytes: &[u8]) -> io::Result<ObjectId> {
         let bad = |_| super::invalid("object ID width does not match repository");
         Ok(match self {
@@ -118,6 +131,18 @@ impl ObjectId {
             Self::Sha256(bytes) => bytes,
         }
     }
+}
+
+/// Cumulative counts by first byte, shared by every sorted Git ID table.
+pub(crate) fn fanout(ids: impl Iterator<Item = ObjectId>) -> [u32; 256] {
+    let mut counts = [0; 256];
+    for id in ids {
+        counts[id.as_bytes()[0] as usize] += 1;
+    }
+    for i in 1..256 {
+        counts[i] += counts[i - 1];
+    }
+    counts
 }
 
 impl AsRef<[u8]> for ObjectId {

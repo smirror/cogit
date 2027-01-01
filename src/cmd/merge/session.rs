@@ -3,12 +3,14 @@
 use super::{
     branch, commit_tree, index, snapshot, Movement, ObjectId, Repository, Snapshot, Workspace,
 };
-use crate::cmd::state;
-use cogit::{index::Stages, work, workspace::merge_guard};
+use cogit::{
+    index::Stages,
+    record, work,
+    workspace::{merge_guard, MERGE_STATE as STATE},
+};
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::PathBuf};
 
-const STATE: &str = "merge-state";
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Session {
     branch: String,
@@ -57,7 +59,7 @@ impl Session {
     ) -> io::Result<()> {
         self.before = fingerprint(repo, from)?;
         self.after = fingerprint(repo, to)?;
-        state::save(repo, STATE, self, create)?;
+        record::save(repo, STATE, self, !create)?;
         if from != to {
             index::replace_stages(repo, from, to)?;
         }
@@ -147,7 +149,7 @@ pub struct Resolve {
 pub fn resolve(args: Resolve) -> io::Result<Vec<u8>> {
     let repo = Repository::discover(".")?;
     let _guard = merge_guard(&repo)?;
-    let mut session: Session = state::read(&repo, STATE)?;
+    let mut session: Session = record::read(&repo, STATE)?;
     if session.aborting {
         return Err(io::Error::other("interrupted abort; use merge --abort"));
     }
@@ -186,7 +188,7 @@ pub fn resolve(args: Resolve) -> io::Result<Vec<u8>> {
 
 pub(super) fn finish(repo: &Repository, abort: bool) -> io::Result<Vec<u8>> {
     let guard = merge_guard(repo)?;
-    let mut session: Session = state::read(repo, STATE)?;
+    let mut session: Session = record::read(repo, STATE)?;
     let marker = repo.git_dir().join(STATE);
     if session.check_head(repo)? {
         fs::remove_file(marker)?;
@@ -226,12 +228,12 @@ pub(super) fn finish(repo: &Repository, abort: bool) -> io::Result<Vec<u8>> {
     session.transition(repo, &current, &original, false)?;
     drop(guard);
     let ws = Workspace::resume_merge(repo)?;
-    if state::read::<Session>(repo, STATE)? != session || session.check_head(repo)? {
+    if record::read::<Session>(repo, STATE)? != session || session.check_head(repo)? {
         return Err(io::Error::other("merge changed before checkout"));
     }
     ws.checkout(Movement::Advance(id, &source))?;
     let _guard = merge_guard(repo)?;
-    if state::read::<Session>(repo, STATE)? == session {
+    if record::read::<Session>(repo, STATE)? == session {
         fs::remove_file(marker)?;
     }
     Ok(format!("Merged {id}\n").into_bytes())

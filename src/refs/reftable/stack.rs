@@ -210,9 +210,7 @@ impl<'a> Writer<'a> {
                 entry.insert((is_commit, self.repo.peel(*id, object)?.0));
             }
             let (commit, actual) = checked[id];
-            if ((name == "HEAD" || name.starts_with("refs/heads/")) && !commit)
-                || peeled.is_some_and(|p| p != actual)
-            {
+            if (commit_only(name) && !commit) || peeled.is_some_and(|p| p != actual) {
                 return Err(invalid("invalid reftable tip or peel cache"));
             }
         }
@@ -346,7 +344,7 @@ pub(crate) fn init(repo: &Repository) -> io::Result<()> {
         "HEAD".into(),
         (1, Some(Value::Symbolic("refs/heads/main".into()))),
     );
-    writer.publish(codec::encode(&records, 1, 1)?, 1, 1, false)
+    writer.append(&records, 1)
 }
 
 #[cfg(test)]

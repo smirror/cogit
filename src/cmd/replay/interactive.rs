@@ -81,10 +81,9 @@ impl Plan {
         for step in self.pending.iter().rev() {
             let id = step.id();
             let patch = commit(repo, parse(id)?)?;
-            let subject = patch.message().split(|&b| b == b'\n').next().unwrap();
             text.push_str(&format!(
                 "pick {id} # {:?}\n",
-                String::from_utf8_lossy(subject)
+                String::from_utf8_lossy(patch.subject())
             ));
         }
         Ok(text.into_bytes())
@@ -172,12 +171,7 @@ impl Options {
                 if text.trim().is_empty() {
                     return Err(invalid("expected a nonempty message"));
                 }
-                commit_tree::validate_git_text(text.as_bytes())?;
-                let mut bytes = text.as_bytes().to_vec();
-                if !bytes.ends_with(b"\n") {
-                    bytes.push(b'\n');
-                }
-                bytes
+                commit_tree::message_bytes(text)?
             }
         };
         let parent = parse(&plan.parent)?;

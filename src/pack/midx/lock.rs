@@ -1,7 +1,7 @@
 //! Git's sibling lock and atomic rename. Keep the directory pinned, and do
 //! not clean up someone else's lock after a concurrent replacement.
 use super::{
-    changed, format, invalid, read_file, require_directory, HashKind, Sources, Stamp, NAME,
+    changed, format, invalid, read_file, require_directory, stamp, HashKind, Sources, Stamp, NAME,
 };
 use rustix::fs::{open, openat, renameat, statat, unlinkat, AtFlags, Mode, OFlags};
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ fn target(dir: &Path) -> io::Result<Option<Stamp>> {
     match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
-        Ok(meta) if meta.nlink() == 1 => Stamp::read(&path).map(Some),
+        Ok(meta) if meta.nlink() == 1 => stamp(&path).map(Some),
         Ok(_) => Err(invalid("unsafe multi-pack-index destination")),
     }
 }

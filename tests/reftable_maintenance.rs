@@ -1,19 +1,7 @@
 mod common;
-use common::{failure, success, success_with_input, Sandbox};
+use common::{cogit as c, failure, git as g, success, success_with_input, Sandbox};
 use std::{collections::BTreeMap, fs};
 
-fn c(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.cogit().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
-}
-fn g(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
-}
 fn tables(s: &Sandbox) -> BTreeMap<String, Vec<u8>> {
     fs::read_dir(s.work.join(".cogit/reftable"))
         .unwrap()

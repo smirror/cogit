@@ -1,17 +1,10 @@
 mod common;
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, git, success, success_with_input, Sandbox};
 use std::collections::BTreeMap;
 use std::fs;
 
 const STATE: &str = ".cogit/merge-state";
 const LINES: [&str; 3] = ["merge", "--lines", "topic"];
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
 
 fn worktree(s: &Sandbox) -> BTreeMap<String, Vec<u8>> {
     fs::read_dir(&s.work)

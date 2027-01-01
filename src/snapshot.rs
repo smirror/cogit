@@ -22,11 +22,14 @@ pub fn from_tip(repo: &Repository, tip: Option<ObjectId>) -> io::Result<Snapshot
 }
 
 pub fn from_commit(repo: &Repository, id: ObjectId) -> io::Result<Snapshot> {
-    let store = repo.objects();
-    let Object::Commit(commit) = store.read(&id)? else {
-        return Err(invalid("expected commit"));
-    };
-    from_tree(repo, commit.tree())
+    from_tree(repo, commit_tree(repo, id)?)
+}
+
+fn commit_tree(repo: &Repository, id: ObjectId) -> io::Result<ObjectId> {
+    match repo.objects().read(&id)? {
+        Object::Commit(commit) => Ok(commit.tree()),
+        _ => Err(invalid("expected commit")),
+    }
 }
 
 pub fn from_tree(repo: &Repository, tree: ObjectId) -> io::Result<Snapshot> {
@@ -50,10 +53,7 @@ pub(crate) fn for_save(
     let Some(id) = tip else {
         return Ok((Snapshot::new(), verified));
     };
-    let Object::Commit(commit) = repo.objects().read(&id)? else {
-        return Err(invalid("expected commit"));
-    };
-    let files = expand(repo, commit.tree(), Some(&mut verified))?;
+    let files = expand(repo, commit_tree(repo, id)?, Some(&mut verified))?;
     Ok((files, verified))
 }
 
@@ -66,6 +66,8 @@ fn expand(
     let mut result = Snapshot::new();
     let mut pending = vec![(tree, Vec::new(), 0)];
     let mut checks = Vec::new();
+    // Paths often share content. One proof per ID is enough within one call.
+    let mut seen = HashSet::new();
     while let Some((id, prefix, depth)) = pending.pop() {
         if depth >= MAX_DEPTH {
             return Err(invalid("tree nesting limit exceeded"));
@@ -88,7 +90,7 @@ fn expand(
                     if base.blobs.insert(entry.id) {
                         checks.push(entry.id);
                     }
-                } else {
+                } else if seen.insert(entry.id) {
                     store.read_blob(&entry.id)?;
                 }
                 result.insert(
@@ -227,11 +229,14 @@ pub fn write_tree(repo: &Repository, entries: &Snapshot) -> io::Result<ObjectId>
     validate(entries)?;
     let store = repo.objects();
     let mut root = Directory::default();
+    let mut seen = HashSet::new();
     for (path, tracked) in entries {
         if tracked.intent {
             continue; // Tracking a path is not a request to store an empty file.
         }
-        store.read_blob(&tracked.id)?;
+        if seen.insert(tracked.id) {
+            store.read_blob(&tracked.id)?;
+        }
         let mut parts = path.split(|&c| c == b'/');
         let name = parts.next_back().unwrap();
         let mut dir = &mut root;

@@ -4,6 +4,7 @@ use crate::repository::reserved_component;
 use rustix::fs::{self as at, AtFlags, Dir, FileType, OFlags};
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -203,24 +204,9 @@ fn sync_tree(dir: &File, operation: &str, depth: usize) -> io::Result<()> {
     dir.sync_all()
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 fn publish(parent: &File, staged: &Path, dest: &Path) -> io::Result<()> {
-    use rustix::fs::{renameat_with, RenameFlags};
-    renameat_with(
-        parent,
-        staged.file_name().unwrap(),
-        parent,
-        dest.file_name().unwrap(),
-        RenameFlags::NOREPLACE,
-    )?;
-    Ok(())
-}
-#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
-fn publish(_: &File, _: &Path, _: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "exclusive rename required",
-    ))
+    let (src, dst) = (staged.file_name().unwrap(), dest.file_name().unwrap());
+    crate::work::move_exclusive(parent, src.as_bytes(), parent, dst.as_bytes())
 }
 
 #[cfg(test)]

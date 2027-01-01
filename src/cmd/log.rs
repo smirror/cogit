@@ -67,7 +67,7 @@ fn draw(start: ObjectId, mut nodes: HashMap<ObjectId, Commit>) -> io::Result<Vec
             .remove(&id)
             .ok_or_else(|| io::Error::other("missing graph node"))?;
         write!(out, "{id} ")?;
-        out.extend_from_slice(commit.message().split(|&b| b == b'\n').next().unwrap());
+        out.extend_from_slice(commit.subject());
         out.push(b'\n');
         let mut added = 0;
         for parent in commit.parents() {
@@ -176,7 +176,7 @@ pub fn log(
         }
         if oneline {
             write!(output, "{id} ")?;
-            output.extend_from_slice(commit.message().split(|&b| b == b'\n').next().unwrap());
+            output.extend_from_slice(commit.subject());
             output.push(b'\n');
             Ok(())
         } else {

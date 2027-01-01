@@ -156,11 +156,19 @@ fn render(repo: &Repository, view: View) -> io::Result<Vec<u8>> {
         writeln!(out, "Save blocked: unfinished Git merge. Inspect 'git --git-dir=.cogit --work-tree=. status' at the repository root.")?;
         return Ok(out);
     }
-    if repo.git_dir().join("merge-state").try_exists()? {
+    if repo
+        .git_dir()
+        .join(cogit::workspace::MERGE_STATE)
+        .try_exists()?
+    {
         writeln!(out, "Save blocked: unfinished merge. Inspect 'cogit ls-files -u' and review 'cogit merge --help'.")?;
         return Ok(out);
     }
-    if repo.git_dir().join("replay-state").try_exists()? {
+    if repo
+        .git_dir()
+        .join(cogit::workspace::REPLAY_STATE)
+        .try_exists()?
+    {
         writeln!(out, "Save blocked: unfinished replay. Review 'cogit rebase --help' or 'cogit cherry-pick --help' for the operation you started.")?;
         return Ok(out);
     }

@@ -19,8 +19,7 @@ impl Repository {
         // Serde tolerates unknown fields for ordinary reads. GC cannot: such
         // a field could be a new replay root. Require the writer's exact bytes.
         if has_cursor {
-            let mut expected = serde_json::to_vec(&cursor)?;
-            expected.extend(self.hash_kind().digest(&expected).as_bytes());
+            let expected = self.hash_kind().seal(serde_json::to_vec(&cursor)?);
             if expected != read(self, "operations")? {
                 return Err(bad());
             }

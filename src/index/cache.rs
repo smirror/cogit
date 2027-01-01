@@ -25,11 +25,7 @@ fn stat(meta: &fs::Metadata) -> [u8; 40] {
         meta.mtime_nsec() as u32,
         meta.dev() as u32,
         meta.ino() as u32,
-        mode_bits(if meta.mode() & 0o100 != 0 {
-            Mode::Executable
-        } else {
-            Mode::File
-        }),
+        mode_bits(Mode::regular(meta.mode() & 0o100 != 0)),
         meta.uid(),
         meta.gid(),
         meta.size() as u32,

@@ -98,9 +98,10 @@ def inject(src):
     store = (src / "object/store.rs").read_text()
     if "fn read_loose_raw(" in store:
         loose_site = "crate::pack::split_raw(&raw)?;"
-        packed = "crate::pack::read(&self.root, object_id, &self.midx)"
-        if packed not in store:
-            packed = "crate::pack::read(&self.root, object_id)"
+        for cache in [", &self.packs", ", &self.midx", ""]:
+            packed = f"crate::pack::read(&self.root, object_id{cache})"
+            if packed in store:
+                break
         replace(
             "object/store",
             packed,
@@ -166,16 +167,25 @@ def inject(src):
             "self.file.write_all(&encode(entries)?)?;",
             'let data=encode(entries)?;crate::probe::add("index_write_bytes",data.len() as u64);self.file.write_all(&data)?;',
         )
-    before(
-        "workspace",
-        "temp.write_all(&bytes)?;",
-        'crate::probe::add("journal_bytes",bytes.len() as u64);',
-    )
-    before(
-        "workspace/operations",
-        "temp.write_all(data)?;",
-        'crate::probe::add("operation_bytes",data.len() as u64);',
-    )
+    if (src / "record.rs").exists():
+        # One writer serves every record; attribute the bytes by file name.
+        before(
+            "record",
+            "temp.write_all(bytes)?;",
+            """if name == "worktree-recovery" {crate::probe::add("journal_bytes",bytes.len() as u64);}
+    if name.starts_with("operation") {crate::probe::add("operation_bytes",bytes.len() as u64);}""",
+        )
+    else:
+        before(
+            "workspace",
+            "temp.write_all(&bytes)?;",
+            'crate::probe::add("journal_bytes",bytes.len() as u64);',
+        )
+        before(
+            "workspace/operations",
+            "temp.write_all(data)?;",
+            'crate::probe::add("operation_bytes",data.len() as u64);',
+        )
     if "fn plan_save(" in (src / "stage.rs").read_text():
         before(
             "stage", "let legacy = index_only", 'crate::probe::mark("select_start");'

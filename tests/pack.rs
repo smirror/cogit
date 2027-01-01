@@ -3,7 +3,7 @@ mod common;
 use cogit::object::{blob::Blob, ObjectId};
 use cogit::pack;
 use cogit::repository::Repository;
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, success, success_with_input, text, Sandbox};
 use flate2::{write::ZlibEncoder, Compression, Crc};
 use sha1::{Digest, Sha1};
 use std::collections::BTreeSet;
@@ -33,10 +33,6 @@ fn strip_loose(repo: &Repository) {
     for id in pack::loose_ids(repo).unwrap() {
         fs::remove_file(loose(repo, id)).unwrap();
     }
-}
-
-fn text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap().trim().to_owned()
 }
 
 // Inserting near the front and changing the middle leaves long matches at

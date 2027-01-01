@@ -30,11 +30,6 @@ pub fn track(repo: &Repository, inputs: &[PathBuf]) -> io::Result<()> {
     let ws = Workspace::begin(repo)?;
     let old = ws.index.clone();
     let head = snapshot::from_tip(repo, ws.head.id)?;
-    if !head.is_empty() && !repo.git_dir().join("index").try_exists()? {
-        return Err(invalid(
-            "missing index; refusing to forget previously tracked files",
-        ));
-    }
     if has_picks(&head, &old) {
         return Err(invalid(
             "finish existing picks with 'cogit commit -m <message>' or unpick them first",
@@ -119,26 +114,24 @@ pub fn plan_save(
     index_only: bool,
 ) -> io::Result<SavePlan> {
     let (parent, verified) = snapshot::for_save(repo, tip)?;
-    if !parent.is_empty() && !repo.git_dir().join("index").try_exists()? {
-        return Err(invalid("missing index; refusing to record deletions"));
-    }
     let legacy = index_only || has_picks(&parent, index);
-    if legacy {
+    let mut dirty = BTreeSet::new();
+    let (files, next) = if legacy {
         if !paths.is_empty() || index.values().any(|entry| entry.intent) {
             return Err(invalid("cannot mix picked content and tracking; review 'cogit diff --cached' and unpick first"));
         }
         if *index == parent {
             return Err(invalid("nothing picked; review 'cogit status' and use 'cogit pick <path>' to select a version"));
         }
-        let tree = snapshot::write_tree(repo, index)?;
-        return Ok(SavePlan {
-            tree,
-            next: index.clone(),
-            legacy,
-        });
-    }
-    let mut dirty = BTreeSet::new();
-    let (files, next) = prepare(repo, parent, index, paths, &mut dirty)?;
+        for path in parent.keys().chain(index.keys()) {
+            if parent.get(path) != index.get(path) {
+                mark_parents(&mut dirty, path);
+            }
+        }
+        (index.clone(), index.clone())
+    } else {
+        prepare(repo, parent, index, paths, &mut dirty)?
+    };
     if dirty.is_empty() {
         return Err(invalid(
             "no tracked changes to save; use 'cogit track <path>' for new files",
@@ -163,9 +156,8 @@ pub fn prepare_save(
     repo: &Repository,
     head: &Snapshot,
     index: &Snapshot,
-    inputs: &[PathBuf],
 ) -> io::Result<(Snapshot, Snapshot)> {
-    prepare(repo, head.clone(), index, inputs, &mut BTreeSet::new())
+    prepare(repo, head.clone(), index, &[], &mut BTreeSet::new())
 }
 
 fn prepare(

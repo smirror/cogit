@@ -3,7 +3,10 @@ use super::*;
 
 // As in reftable, recognize a move by its logical values, not its storage
 // (loose or packed) or the direction of the workspace operation.
-pub(super) fn branches<'a>(before: &'a Values, after: &Values) -> Option<(&'a str, &'a str)> {
+pub(in crate::refs) fn branches<'a>(
+    before: &'a Values,
+    after: &Values,
+) -> Option<(&'a str, &'a str)> {
     let (src, tip) = before
         .iter()
         .find(|(n, v)| n.starts_with("refs/heads/") && v.is_some() && after[*n].is_none())?;

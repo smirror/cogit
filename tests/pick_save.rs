@@ -1,12 +1,6 @@
 mod common;
-use common::{failure, success, Sandbox};
+use common::{failure, init, success};
 use std::fs;
-
-fn init() -> Sandbox {
-    let s = Sandbox::new();
-    success(s.cogit().arg("init"));
-    s
-}
 
 #[test]
 fn overview_and_save_distinguish_picked_bytes_from_later_edits() {

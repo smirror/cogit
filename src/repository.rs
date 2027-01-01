@@ -1,4 +1,5 @@
 use crate::object::HashKind;
+use crate::refs::PackedCache;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -28,13 +29,14 @@ const FILES: &[(&str, &str)] = &[
 const TABLE_HEAD: &str = "ref: refs/heads/.invalid\n";
 const TABLE_HEADS: &str = "this repository uses the reftable format\n";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum RefFormat {
+    #[default]
     Files,
     Reftable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Format {
     hash: HashKind,
     refs: RefFormat,
@@ -42,7 +44,7 @@ struct Format {
 
 impl Format {
     fn config(self) -> String {
-        if self.hash == HashKind::Sha1 && self.refs == RefFormat::Files {
+        if self == Self::default() {
             return CONFIG.to_owned();
         }
         let mut text = CONFIG.replace("version = 0", "version = 1") + "[extensions]\n";
@@ -61,6 +63,8 @@ pub struct Repository {
     format: Format,
     work_tree: PathBuf,
     git_dir: PathBuf,
+    pub(crate) packed_refs: PackedCache,
+    pub(crate) packs: crate::pack::Cache,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,12 +76,11 @@ pub enum InitStatus {
 impl Repository {
     fn at(work_tree: &Path) -> Self {
         Self {
-            format: Format {
-                hash: HashKind::Sha1,
-                refs: RefFormat::Files,
-            },
+            format: Format::default(),
             work_tree: work_tree.to_owned(),
             git_dir: work_tree.join(".cogit"),
+            packed_refs: PackedCache::default(),
+            packs: Default::default(),
         }
     }
 
@@ -248,10 +251,7 @@ impl Repository {
                 repo.format = repo.read_config()?.1;
             } else {
                 check_empty_skeleton(&repo.git_dir)?;
-                repo.format = Format {
-                    hash: HashKind::Sha1,
-                    refs: RefFormat::Files,
-                };
+                repo.format = Format::default();
             }
             let existing = repo.check_layout()?;
             if requested.is_some_and(|format| format != existing)
@@ -360,8 +360,7 @@ fn check_format(path: &Path) -> io::Result<(String, Format)> {
     let mut section_name = "";
     let mut version = None;
     let mut extensions = false;
-    let mut table = false;
-    let mut sha256 = false;
+    let mut format = Format::default();
     for line in config.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with(['#', ';']) {
@@ -406,13 +405,16 @@ fn check_format(path: &Path) -> io::Result<(String, Format)> {
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
                 .unwrap_or(value);
-            if !table
+            if format.refs == RefFormat::Files
                 && key.eq_ignore_ascii_case("refstorage")
                 && value.eq_ignore_ascii_case("reftable")
             {
-                table = true;
-            } else if !sha256 && key.eq_ignore_ascii_case("objectformat") && value == "sha256" {
-                sha256 = true;
+                format.refs = RefFormat::Reftable;
+            } else if format.hash == HashKind::Sha1
+                && key.eq_ignore_ascii_case("objectformat")
+                && value == "sha256"
+            {
+                format.hash = HashKind::Sha256;
             } else {
                 return Err(unsupported());
             }
@@ -428,7 +430,11 @@ fn check_format(path: &Path) -> io::Result<(String, Format)> {
         }
     }
     if !matches!(
-        (version.unwrap_or(0), extensions, table || sha256),
+        (
+            version.unwrap_or(0),
+            extensions,
+            format != Format::default()
+        ),
         (0, false, false) | (1, true, true)
     ) {
         return Err(unsupported());
@@ -446,18 +452,6 @@ fn check_format(path: &Path) -> io::Result<(String, Format)> {
             crate::pack::packed_ids(&legacy)?;
         }
     }
-    let format = Format {
-        refs: if table {
-            RefFormat::Reftable
-        } else {
-            RefFormat::Files
-        },
-        hash: if sha256 {
-            HashKind::Sha256
-        } else {
-            HashKind::Sha1
-        },
-    };
     Ok((config, format))
 }
 

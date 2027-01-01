@@ -1,7 +1,7 @@
 //! Reflogs record effective object IDs. They neither read nor advance the
 //! workspace's undo cursor; replay is itself another ref movement.
 mod expire;
-mod rename;
+pub(super) mod rename;
 mod rewrite;
 mod slots;
 pub(super) use slots::prepare_slot;
@@ -312,13 +312,7 @@ fn parse(hash: HashKind, data: &str) -> io::Result<Vec<Entry<'_>>> {
             let (who, message) = rest.split_once('\t').unwrap_or((rest, ""));
             let old = hash.parse(old).map_err(|_| bad())?;
             let new = hash.parse(new).map_err(|_| bad())?;
-            crate::object::tag::parse_signature(who)?;
-            let seconds = who
-                .rsplit(' ')
-                .nth(1)
-                .ok_or_else(bad)?
-                .parse()
-                .map_err(|_| bad())?;
+            let seconds = crate::object::tag::parse_signature(who)?.seconds();
             if (old.is_zero() && new.is_zero()) || message.chars().any(char::is_control) {
                 return Err(bad());
             }

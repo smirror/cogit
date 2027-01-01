@@ -2,21 +2,8 @@ mod common;
 
 use cogit::object::{blob::Blob, HashKind};
 use cogit::repository::Repository;
-use common::{failure, interrupt_before_cursor, success, Sandbox};
+use common::{cogit as c, failure, git as g, interrupt_before_cursor, Sandbox};
 use std::fs;
-
-fn c(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.cogit().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
-}
-fn g(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .into()
-}
 
 #[test]
 fn publish_recover_and_replay_with_both_hashes_and_ref_backends() {

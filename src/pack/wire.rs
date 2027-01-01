@@ -25,10 +25,9 @@ pub(crate) fn decode(hash: HashKind, data: &[u8]) -> io::Result<BTreeMap<ObjectI
     {
         return Err(invalid("invalid or excessive Git pack v2"));
     }
-    let (pack, trailer) = data.split_at(data.len() - hash.len());
-    if hash.digest(pack).as_bytes() != trailer {
-        return Err(invalid("bad pack checksum"));
-    }
+    let pack = hash
+        .unseal(data)
+        .ok_or_else(|| invalid("bad pack checksum"))?;
     let count = u32::from_be_bytes(pack[8..12].try_into().unwrap()) as usize;
     if count > MAX_COUNT {
         return Err(invalid("too many packed objects"));

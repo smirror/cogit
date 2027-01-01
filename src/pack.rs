@@ -1,5 +1,6 @@
 //! Non-thin Git packs. The index is an accelerator, never evidence that an
 //! object is correct: verify the pack and resolve IDs from canonical bytes.
+mod cache;
 mod delta;
 mod index;
 pub mod midx;
@@ -8,8 +9,9 @@ pub(crate) mod wire;
 mod write;
 
 use crate::object::store::{require_directory, MAX_OBJECT_SIZE};
-use crate::object::{HashKind, ObjectId};
+use crate::object::{HashKind, Object, ObjectId};
 use crate::repository::Repository;
+pub(crate) use cache::Cache;
 use read::Pack;
 use rustix::fs::{open, Mode, OFlags};
 use std::collections::BTreeSet;
@@ -127,23 +129,30 @@ fn indexes(root: &Path) -> io::Result<BTreeSet<PathBuf>> {
     Ok(indexes)
 }
 
-fn load(path: &Path, kind: HashKind, want: Option<&ObjectId>) -> io::Result<Option<Pack>> {
-    let (rows, hash) = index::decode(&read_file(path, index::limit(kind))?, kind)?;
-    if let Some(id) = want {
-        if rows.binary_search_by_key(id, |row| row.id).is_err() {
-            return Ok(None);
-        }
-    }
-    let data = read_file(&path.with_extension("pack"), MAX_PACK)?;
-    Pack::parse(data, &rows, hash).map(Some)
+fn read_index(path: &Path, kind: HashKind) -> io::Result<(Vec<index::Row>, ObjectId)> {
+    index::decode(&read_file(path, index::limit(kind))?, kind)
 }
 
-pub(crate) fn read(root: &Path, id: &ObjectId, cache: &midx::Cache) -> io::Result<Vec<u8>> {
-    if let Some(raw) = cache.read(root, id) {
-        return Ok(raw);
+fn load(path: &Path, kind: HashKind) -> io::Result<Pack> {
+    let (rows, hash) = read_index(path, kind)?;
+    Pack::parse(
+        read_file(&path.with_extension("pack"), MAX_PACK)?,
+        &rows,
+        hash,
+    )
+}
+
+pub(crate) fn read(root: &Path, id: &ObjectId, cache: &Cache) -> io::Result<Vec<u8>> {
+    if let Some((path, offset)) = cache.midx.locate(root, id) {
+        // Any failure is a stale hint. The scan below reports real damage.
+        if let Ok(Some(pack)) = cache.find(&path, id) {
+            if let Ok(raw) = pack.read_at(id, offset) {
+                return Ok(raw);
+            }
+        }
     }
     for path in indexes(root)? {
-        if let Some(pack) = load(&path, id.kind(), Some(id))? {
+        if let Some(pack) = cache.find(&path, id)? {
             let mut budget = MAX_WORK;
             return pack.read(id, &mut budget);
         }
@@ -184,7 +193,7 @@ pub fn verify_pack(repo: &Repository, index: Option<&Path>, verbose: bool) -> io
     let mut budget = MAX_WORK;
     let mut remaining = MAX_COUNT;
     for path in paths {
-        let pack = load(&path, repo.hash_kind(), None)?.unwrap();
+        let pack = load(&path, repo.hash_kind())?;
         remaining = remaining
             .checked_sub(pack.ids().count())
             .ok_or_else(|| invalid("too many packed objects"))?;
@@ -201,11 +210,29 @@ pub fn verify_pack(repo: &Repository, index: Option<&Path>, verbose: bool) -> io
 
 /// Verify every packed copy, including objects also present loose or in other packs.
 pub fn packed_ids(repo: &Repository) -> io::Result<BTreeSet<ObjectId>> {
+    each_pack(repo, |pack, budget| pack.verify(budget))
+}
+
+/// Like `packed_ids`, but hand over every verified copy instead of its ID.
+pub(crate) fn visit(repo: &Repository, mut add: impl FnMut(ObjectId, Object)) -> io::Result<()> {
+    each_pack(repo, |pack, budget| {
+        for id in pack.ids() {
+            add(id, Object::decode(pack.read(&id, budget)?, id.kind())?);
+        }
+        Ok(())
+    })
+    .map(drop)
+}
+
+fn each_pack(
+    repo: &Repository,
+    mut verify: impl FnMut(&Pack, &mut usize) -> io::Result<()>,
+) -> io::Result<BTreeSet<ObjectId>> {
     let mut ids = BTreeSet::new();
     let mut budget = MAX_WORK;
     for path in indexes(&repo.git_dir().join("objects"))? {
-        let pack = load(&path, repo.hash_kind(), None)?.unwrap();
-        pack.verify(&mut budget)?;
+        let pack = load(&path, repo.hash_kind())?;
+        verify(&pack, &mut budget)?;
         ids.extend(pack.ids());
         if ids.len() > MAX_COUNT {
             return Err(invalid("too many packed objects"));
@@ -314,7 +341,7 @@ pub(crate) fn write_pair(
         if missing.is_empty() {
             break;
         }
-        let pack = load(path, kind, None)?.unwrap();
+        let pack = load(path, kind)?;
         for id in pack.ids() {
             if missing.remove(&id) {
                 writer.add(id, &pack.read(&id, &mut budget)?)?;

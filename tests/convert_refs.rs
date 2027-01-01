@@ -1,14 +1,7 @@
 mod common;
 
-use common::{failure, success, success_with_input, Sandbox};
+use common::{failure, git, success, success_with_input, Sandbox};
 use std::fs;
-
-fn git(s: &Sandbox, args: &[&str]) -> String {
-    String::from_utf8(success(s.git().args(args)))
-        .unwrap()
-        .trim_end()
-        .to_owned()
-}
 
 fn convert(s: &mut Sandbox, hash: &str) {
     let target = s.work.with_file_name(hash);
