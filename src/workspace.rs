@@ -1,11 +1,11 @@
 //! Worktree transactions are recoverable, not atomic across multiple paths.
 //! Lock order: repository directory, index, HEAD chain, source branch.
 use crate::index::{self, invalid, IndexLock, Snapshot, Tracked};
-use crate::object::HashKind;
-use crate::object::ObjectId;
+use crate::object::store::path_exists;
+use crate::object::{HashKind, ObjectId};
 use crate::refs::{LockedHead, ResolvedRef};
 use crate::repository::Repository;
-use crate::{snapshot, work};
+use crate::{record, snapshot, work};
 use rustix::fs::{flock, FlockOperation};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -18,17 +18,16 @@ pub(crate) use operations::convert::copy as copy_operations;
 use operations::Details;
 pub use operations::{context, replay, shelve, unshelve};
 
-const JOURNAL: &str = "worktree-recovery";
+pub(crate) const JOURNAL: &str = "worktree-recovery";
+/// Records of unfinished commands that only --continue or --abort may resume.
+pub const MERGE_STATE: &str = "merge-state";
+pub const REPLAY_STATE: &str = "replay-state";
 const RECOVER: &str = "unfinished worktree update; inspect your files and run cogit recover";
 
 /// A clean stage-zero index does not mean that a native merge is finished.
 /// MERGE_HEAD still supplies the additional parents for Git's eventual commit.
 pub fn git_merge_pending(repo: &Repository) -> io::Result<bool> {
-    match fs::symlink_metadata(repo.git_dir().join("MERGE_HEAD")) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
+    path_exists(&repo.git_dir().join("MERGE_HEAD"))
 }
 
 /// `flock` belongs to the open file description. A concurrent fork can keep
@@ -56,7 +55,7 @@ pub fn guard(repo: &Repository, recovering: bool) -> io::Result<Guard> {
 
 /// Allows the conflict handler to inspect physical stages before opening a workspace.
 pub fn merge_guard(repo: &Repository) -> io::Result<Guard> {
-    guard_inner(repo, false, Some("merge-state"))
+    guard_inner(repo, false, Some(MERGE_STATE))
 }
 
 fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> io::Result<Guard> {
@@ -64,14 +63,10 @@ fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> i
     flock(&dir, FlockOperation::NonBlockingLockExclusive)
         .map_err(|e| io::Error::other(format!("workspace busy; retry later: {e}")))?;
     let guard = Guard(dir);
-    match fs::symlink_metadata(repo.git_dir().join(work::CAPTURE)) {
-        Err(e) if e.kind() == ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
-        Ok(_) => {
-            return Err(invalid(
-                "move .cogit/worktree-capture aside and inspect it before recovery",
-            ))
-        }
+    if path_exists(&repo.git_dir().join(work::CAPTURE))? {
+        return Err(invalid(
+            "move .cogit/worktree-capture aside and inspect it before recovery",
+        ));
     }
     if git_merge_pending(repo)? {
         return Err(invalid(
@@ -79,27 +74,14 @@ fn guard_inner(repo: &Repository, recovering: bool, resuming: Option<&str>) -> i
         ));
     }
     if !recovering {
-        for state in ["merge-state", "replay-state"] {
-            if resuming == Some(state) {
-                continue;
-            }
-            match fs::symlink_metadata(repo.git_dir().join(state)) {
-                Err(e) if e.kind() == ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
-                Ok(_) => {
-                    return Err(invalid(if state == "merge-state" {
-                        "unfinished merge; inspect 'cogit ls-files -u' and 'cogit merge --help' before --continue or --abort"
-                    } else {
-                        "unfinished cherry-pick or rebase; review the command you started before --continue or --abort"
-                    }))
-                }
-            }
-        }
-        for journal in [JOURNAL, index::sparse::JOURNAL] {
-            match fs::symlink_metadata(repo.git_dir().join(journal)) {
-                Err(e) if e.kind() == ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
-                Ok(_) => return Err(invalid(RECOVER)),
+        for (name, message) in [
+            (MERGE_STATE, "unfinished merge; inspect 'cogit ls-files -u' and 'cogit merge --help' before --continue or --abort"),
+            (REPLAY_STATE, "unfinished cherry-pick or rebase; review the command you started before --continue or --abort"),
+            (JOURNAL, RECOVER),
+            (index::sparse::JOURNAL, RECOVER),
+        ] {
+            if resuming != Some(name) && path_exists(&repo.git_dir().join(name))? {
+                return Err(invalid(message));
             }
         }
     }
@@ -137,11 +119,11 @@ impl<'a> Workspace<'a> {
     pub fn discard_replay(self) -> io::Result<()> {
         let _refs = LockedHead::acquire_recovery(self.repo, &self.head, None)?;
         self.ensure_clean()?;
-        fs::remove_file(self.repo.git_dir().join("replay-state"))
+        fs::remove_file(self.repo.git_dir().join(REPLAY_STATE))
     }
 
     fn open(repo: &'a Repository, resuming: bool) -> io::Result<Self> {
-        let guard = guard_inner(repo, false, resuming.then_some("replay-state"))?;
+        let guard = guard_inner(repo, false, resuming.then_some(REPLAY_STATE))?;
         Self::guarded(repo, guard)
     }
 
@@ -353,9 +335,7 @@ impl<'a> Workspace<'a> {
             refs.back_up_tip(repo, &self.head)?;
         }
         plan.record(repo)?;
-        let verify = matches!(movement, Movement::Switch(_) | Movement::Advance(_, _))
-            || matches!(action, "cherry-pick" | "rebase");
-        plan.execute(repo, self.lock, verify, || {
+        plan.execute(repo, self.lock, || {
             match movement {
                 Movement::Stay => (),
                 Movement::Switch(other) => refs.switch(other.target())?,
@@ -418,14 +398,6 @@ pub fn move_file(
 
 /// Restore exactly one index path. Dirty content needs explicit approval of
 /// its current ID and is backed up as a blob for interrupted-operation recovery.
-pub fn restore(
-    repo: &Repository,
-    input: &std::path::Path,
-    expected: Option<ObjectId>,
-) -> io::Result<()> {
-    restore_from(repo, input, expected, None)
-}
-
 pub fn restore_from(
     repo: &Repository,
     input: &std::path::Path,
@@ -588,18 +560,11 @@ impl Journal {
         if let Some(op) = &self.op {
             serde_json::to_writer(&mut bytes, op)?;
         }
-        bytes.extend(hash.digest(&bytes).as_bytes());
-        Ok(bytes)
+        Ok(hash.seal(bytes))
     }
 
     fn persist(&self, repo: &Repository) -> io::Result<()> {
-        let bytes = self.encode(repo.hash_kind())?;
-        let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
-        temp.write_all(&bytes)?;
-        temp.as_file().sync_all()?;
-        temp.persist_noclobber(repo.git_dir().join(JOURNAL))
-            .map_err(|e| e.error)?;
-        Ok(())
+        record::publish(repo, JOURNAL, &self.encode(repo.hash_kind())?, false)
     }
 
     fn load(repo: &Repository) -> io::Result<Self> {
@@ -612,10 +577,7 @@ impl Journal {
 
     fn decode(bytes: &[u8], hash: HashKind) -> io::Result<Self> {
         let bad = || invalid("invalid worktree recovery record; preserve it for manual inspection");
-        let (data, sum) = bytes.split_at(bytes.len().saturating_sub(hash.len()));
-        if hash.digest(data).as_bytes() != sum {
-            return Err(bad());
-        }
+        let data = hash.unseal(bytes).ok_or_else(bad)?;
         let mut lines = data.splitn(4, |&b| b == b'\n');
         if lines.next() != Some(&b"COGIT1"[..]) {
             return Err(bad());

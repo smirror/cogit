@@ -185,3 +185,30 @@ fn symbolic_files_and_directories_cannot_redirect_updates() {
     assert_eq!(fs::read_to_string(git.join("data")).unwrap(), first);
     assert_eq!(fs::read_dir(git).unwrap().count(), 1);
 }
+
+#[test]
+fn one_repository_handle_observes_every_repack_by_another_writer() {
+    let (s, one, two) = setup();
+    let repo = Repository::discover(&s.work).unwrap();
+    let id = || repo.resolve_ref("refs/heads/topic").unwrap().id;
+    let set = |id: &str| {
+        success(s.git().args(["update-ref", "refs/heads/topic", id]));
+        success(s.git().args(["pack-refs", "--all", "--prune"]));
+        assert!(!s.work.join(".cogit/refs/heads/topic").exists());
+    };
+    assert_eq!(id(), None);
+    for tip in [&one, &two, &one] {
+        set(tip);
+        // The second lookup may reuse the first decoded file.
+        for _ in 0..2 {
+            assert_eq!(id().unwrap().to_string(), *tip);
+        }
+    }
+    success(s.git().args(["update-ref", "-d", "refs/heads/topic"]));
+    assert_eq!(id(), None);
+    // A hit never hides later damage.
+    set(&two);
+    assert_eq!(id().unwrap().to_string(), two);
+    fs::write(s.work.join(".cogit/packed-refs"), "damaged\n").unwrap();
+    assert!(repo.resolve_ref("refs/heads/topic").is_err());
+}

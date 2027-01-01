@@ -770,7 +770,7 @@ fn run(command: Command) -> io::Result<Vec<u8>> {
                 ),
                 SparseAction::Disable => (None, None),
             };
-            cogit::index::sparse::set_with_index(&repo, dirs, layout)?;
+            cogit::index::sparse::set(&repo, dirs, layout)?;
             Ok(Vec::new())
         }
         Command::WriteTree { stats } => {

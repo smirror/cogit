@@ -1,7 +1,7 @@
 //! Logical names alone are insufficient: deleting a loose ref can uncover
 //! its packed predecessor, and the old side of a deleted reflog is still live.
 use super::{invalid, Inventory, ObjectId, Repository, Roots};
-use crate::{graph::CommitGraph, index};
+use crate::{graph::CommitGraph, index, refs::commit_only};
 use std::{
     fs,
     io::{self, Read},
@@ -16,7 +16,7 @@ fn reference(roots: &mut Roots, name: &str, id: ObjectId) -> io::Result<()> {
     if backup.is_some_and(|expected| expected != id.to_string()) {
         return Err(bad());
     }
-    let commit = name == "HEAD" || name.starts_with("refs/heads/") || backup.is_some();
+    let commit = commit_only(name) || backup.is_some();
     roots.insert((id, commit.then_some("commit")));
     Ok(())
 }
@@ -154,7 +154,7 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
     if repo.reftable()? {
         crate::refs::reftable::visit_roots(repo, |name, id, log| {
             if log {
-                let commit = name == "HEAD" || name.starts_with("refs/heads/");
+                let commit = commit_only(name);
                 roots.insert((id, commit.then_some("commit")));
                 Ok(())
             } else {
@@ -203,7 +203,7 @@ pub(super) fn collect(repo: &Repository, files: &Inventory) -> io::Result<Roots>
         if let Some(id) = path.strip_prefix("operation-") {
             operations.insert(id);
         } else if let Some(name) = path.strip_prefix("logs/") {
-            let commit = name == "HEAD" || name.starts_with("refs/heads/");
+            let commit = commit_only(name);
             for id in repo.reflog_ids(name)? {
                 roots.insert((id, commit.then_some("commit")));
             }

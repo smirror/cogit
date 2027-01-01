@@ -111,6 +111,16 @@ pub(super) fn ident_field(value: &str) -> &str {
     value.trim_matches([' ', '\t', '"', '\'', ',', ':', ';', '\\'])
 }
 
+/// One `-m` value as stored: validated, and ending in a newline.
+pub(super) fn message_bytes(text: &str) -> io::Result<Vec<u8>> {
+    validate_git_text(text.as_bytes())?;
+    let mut bytes = text.as_bytes().to_vec();
+    if !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    Ok(bytes)
+}
+
 // Git can recode invalid UTF-8 and Unicode noncharacters in new commits.
 // Reject these inputs rather than writing a different identity or message.
 pub(super) fn validate_git_text(bytes: &[u8]) -> io::Result<()> {

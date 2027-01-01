@@ -38,20 +38,6 @@ fn read(repo: &Repository, name: &str) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
 
-fn write(repo: &Repository, name: &str, data: &[u8], replace: bool) -> io::Result<()> {
-    let path = repo.git_dir().join(name);
-    let mut temp = tempfile::NamedTempFile::new_in(repo.git_dir())?;
-    temp.write_all(data)?;
-    temp.as_file().sync_all()?;
-    if replace {
-        temp.persist(path)
-    } else {
-        temp.persist_noclobber(path)
-    }
-    .map_err(|e| e.error)?;
-    Ok(())
-}
-
 impl Cursor {
     fn check_format(&self, hash: HashKind) -> io::Result<()> {
         for id in self.undo.iter().chain(&self.redo).chain(&self.shelf) {
@@ -65,21 +51,16 @@ impl Cursor {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             other => other?,
         };
-        let (raw, sum) = bytes.split_at(bytes.len().saturating_sub(repo.hash_kind().len()));
-        if repo.hash_kind().digest(raw).as_bytes() != sum {
-            return Err(invalid(
-                "invalid operation history checksum; preserve .cogit/operations",
-            ));
-        }
+        let raw = repo.hash_kind().unseal(&bytes).ok_or_else(|| {
+            invalid("invalid operation history checksum; preserve .cogit/operations")
+        })?;
         let cursor: Self = serde_json::from_slice(raw)?;
         cursor.check_format(repo.hash_kind())?;
         Ok(cursor)
     }
 
     fn publish(&self, repo: &Repository) -> io::Result<()> {
-        let mut data = serde_json::to_vec(self)?;
-        data.extend(repo.hash_kind().digest(&data).as_bytes());
-        write(repo, "operations", &data, true)
+        record::save(repo, "operations", self, true)
     }
 }
 
@@ -120,14 +101,7 @@ impl Details {
                 after.insert(head.target().into(), None);
             }
         }
-        Self {
-            action: action.into(),
-            before,
-            after,
-            transition: None,
-            consumes: None,
-            replaying: false,
-        }
+        Self::new(action, before, after)
     }
 
     fn update_shelf(&self, cursor: &mut Cursor, id: &str, forward: bool) -> io::Result<()> {
@@ -153,6 +127,23 @@ impl Details {
         Ok(())
     }
 
+    fn new(action: &str, before: Values, after: Values) -> Self {
+        Self {
+            action: action.into(),
+            before,
+            after,
+            transition: None,
+            consumes: None,
+            replaying: false,
+        }
+    }
+
+    fn cursors(&self) -> io::Result<&(Cursor, Cursor)> {
+        self.transition
+            .as_ref()
+            .ok_or_else(|| invalid("missing operation cursors"))
+    }
+
     fn matches(&self, repo: &Repository, values: &Values) -> io::Result<bool> {
         for (name, expected) in values {
             if loose_value(repo, name)? != *expected {
@@ -163,10 +154,7 @@ impl Details {
     }
 
     pub(super) fn published(&self, repo: &Repository) -> io::Result<bool> {
-        let (before, after) = self
-            .transition
-            .as_ref()
-            .ok_or_else(|| invalid("missing operation cursors"))?;
+        let (before, after) = self.cursors()?;
         let current = Cursor::load(repo)?;
         if self.matches(repo, &self.after)? && (self.before != self.after || current == *after) {
             return Ok(true);
@@ -179,14 +167,16 @@ impl Details {
         ))
     }
 
-    pub(super) fn verify_published(&self, repo: &Repository, plan: &Journal) -> io::Result<()> {
-        if !self.replaying
+    fn checks_whole_tree(&self) -> bool {
+        !self.replaying
             && matches!(
                 self.action.as_str(),
                 "switch" | "merge" | "cherry-pick" | "rebase"
             )
-            && (!plan.from.is_empty() || !plan.to.is_empty())
-        {
+    }
+
+    pub(super) fn verify_published(&self, repo: &Repository, plan: &Journal) -> io::Result<()> {
+        if self.checks_whole_tree() && (!plan.from.is_empty() || !plan.to.is_empty()) {
             verify_files(repo, &plan.new)
         } else {
             verify_files(repo, &plan.to)
@@ -194,10 +184,7 @@ impl Details {
     }
 
     pub(super) fn finish(&self, repo: &Repository) -> io::Result<()> {
-        let (before, after) = self
-            .transition
-            .as_ref()
-            .ok_or_else(|| invalid("missing operation cursors"))?;
+        let (before, after) = self.cursors()?;
         let current = Cursor::load(repo)?;
         if current == *after {
             return Ok(());
@@ -224,7 +211,7 @@ impl Journal {
         let bytes = self.encode(repo.hash_kind())?;
         let id = repo.hash_kind().digest(&bytes).to_string();
         let name = format!("operation-{id}");
-        match write(repo, &name, &bytes, false) {
+        match record::publish(repo, &name, &bytes, false) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists && read(repo, &name)? == bytes => (),
             result => result?,
         }
@@ -265,14 +252,13 @@ impl Journal {
         &self,
         repo: &Repository,
         lock: IndexLock<'_>,
-        verify: bool,
         publish: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         self.persist(repo)?;
         let result = (|| -> io::Result<()> {
             self.write_files(repo)?;
             self.check_shelf_paths(repo)?;
-            if verify {
+            if self.operation()?.checks_whole_tree() {
                 verify_files(repo, &self.new)?;
             }
             if self.old != self.new {
@@ -323,33 +309,24 @@ impl Journal {
     fn apply_refs(&self, repo: &Repository, lock: IndexLock<'_>) -> io::Result<()> {
         let op = self.operation()?;
         let mut refs = Transaction::lock(repo, &op.before, &op.after)?;
-        if index::read_for_update(repo)? != self.old {
-            return Err(invalid(
-                "index changed; review cogit status before retrying",
-            ));
-        }
-        self.preflight(repo)?;
-        self.execute(repo, lock, false, || refs.publish(&op.before, &op.after))
+        self.check_index(repo)?;
+        self.execute(repo, lock, || refs.publish(&op.before, &op.after))
     }
 
-    fn preview(&self, repo: &Repository) -> io::Result<()> {
-        match fs::symlink_metadata(repo.git_dir().join("index.lock")) {
-            Ok(_) => {
-                return Err(invalid(
-                    "index locked; retry after the other writer finishes",
-                ))
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-        let op = self.operation()?;
-        Transaction::preview(repo, &op.before, &op.after)?;
+    fn check_index(&self, repo: &Repository) -> io::Result<()> {
         if index::read_for_update(repo)? != self.old {
             return Err(invalid(
                 "index changed; review cogit status before retrying",
             ));
         }
         self.preflight(repo)
+    }
+
+    fn preview(&self, repo: &Repository) -> io::Result<()> {
+        crate::refs::check_unlocked(repo, "index")?;
+        let op = self.operation()?;
+        Transaction::preview(repo, &op.before, &op.after)?;
+        self.check_index(repo)
     }
 
     fn summary(&self, verb: &str) -> io::Result<Vec<u8>> {
@@ -398,14 +375,7 @@ impl Workspace<'_> {
             new: self.index,
             from: Snapshot::new(),
             to: Snapshot::new(),
-            op: Some(Details {
-                action: action.into(),
-                before,
-                after,
-                transition: None,
-                consumes: None,
-                replaying: false,
-            }),
+            op: Some(Details::new(action, before, after)),
         };
         plan.record(self.repo)?;
         plan.apply_refs(self.repo, self.lock)
@@ -619,12 +589,7 @@ pub fn context(
         let crate::object::Object::Commit(commit) = repo.objects().read(&id)? else {
             return Err(invalid("expected HEAD commit"));
         };
-        let title = commit
-            .message()
-            .split(|b| *b == b'\n')
-            .next()
-            .unwrap_or_default();
-        writeln!(out, "{id} {:?}", String::from_utf8_lossy(title))?;
+        writeln!(out, "{id} {:?}", String::from_utf8_lossy(commit.subject()))?;
         for parent in commit.parents() {
             writeln!(out, "  parent {parent}")?;
         }

@@ -1,8 +1,8 @@
 //! Read-only traversal. Validate the expected type on every edge, even if the
 //! destination has already been visited via a different edge.
+use cogit::index;
 use cogit::object::{Object, ObjectId};
 use cogit::repository::Repository;
-use cogit::{branch, index};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
@@ -59,7 +59,7 @@ pub fn check(full: bool) -> io::Result<Vec<u8>> {
     } else if !head.target().starts_with("refs/heads/") {
         return Err(io::Error::other("HEAD: invalid unborn branch"));
     }
-    for name in branch::loose_refs(&repo, "refs")? {
+    for name in repo.ref_names("refs")? {
         let id = repo
             .resolve_ref(&name)?
             .id

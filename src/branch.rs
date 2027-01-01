@@ -83,7 +83,8 @@ pub fn edit(repo: &Repository, name: &str, rename: Option<&str>) -> io::Result<(
     let head = &ws.head;
     let old = resolve(repo, name)?;
     let id = old.id.ok_or_else(|| invalid("unknown branch"))?;
-    if !loose_refs(repo, "refs/heads")?
+    if !repo
+        .ref_names("refs/heads")?
         .iter()
         .any(|n| n == old.target())
     {
@@ -165,7 +166,8 @@ fn change_tag(
     let value = if delete {
         let id = tag.id.ok_or_else(|| invalid("expected an existing tag"))?;
         if tag.target() == head.target()
-            || !loose_refs(repo, "refs/tags")?
+            || !repo
+                .ref_names("refs/tags")?
                 .iter()
                 .any(|n| n == tag.target())
         {
@@ -203,21 +205,17 @@ fn change_tag(
 }
 
 pub fn tags(repo: &Repository) -> io::Result<String> {
-    Ok(loose_refs(repo, "refs/tags")?
+    Ok(repo
+        .ref_names("refs/tags")?
         .into_iter()
         .map(|name| format!("{}\n", &name[TAGS.len()..]))
         .collect())
 }
 
-/// Compatibility entry point for check and GC. Includes packed-only names.
-pub fn loose_refs(repo: &Repository, namespace: &str) -> io::Result<Vec<String>> {
-    repo.ref_names(namespace)
-}
-
 pub fn list(repo: &Repository) -> io::Result<String> {
     let head = repo.resolve_ref("HEAD")?;
     let mut out = String::new();
-    for name in loose_refs(repo, "refs/heads")? {
+    for name in repo.ref_names("refs/heads")? {
         out.push_str(if name == head.target() { "* " } else { "  " });
         out.push_str(&name[HEADS.len()..]);
         out.push('\n');

@@ -6,8 +6,10 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Maximum uncompressed payload of a single object.
 pub const MAX_OBJECT_SIZE: u64 = 128 * 1024 * 1024;
@@ -20,7 +22,7 @@ static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub struct ObjectStore {
     root: PathBuf,
     hash: HashKind,
-    midx: crate::pack::midx::Cache,
+    packs: crate::pack::Cache,
 }
 
 impl ObjectStore {
@@ -28,16 +30,18 @@ impl ObjectStore {
         Self::with_hash(root, HashKind::Sha1)
     }
 
-    pub fn hash_kind(&self) -> HashKind {
-        self.hash
-    }
-
     pub fn with_hash(root: impl Into<PathBuf>, hash: HashKind) -> Self {
         Self {
             root: root.into(),
             hash,
-            midx: Default::default(),
+            packs: Default::default(),
         }
+    }
+
+    /// Reuse packs already verified by another store of the same repository.
+    pub(crate) fn sharing(mut self, packs: &crate::pack::Cache) -> Self {
+        self.packs = packs.clone();
+        self
     }
 
     /// Compress and atomically publish a blob without replacing an existing object.
@@ -111,7 +115,7 @@ impl ObjectStore {
     pub fn read_raw(&self, object_id: &ObjectId) -> io::Result<Vec<u8>> {
         match self.read_loose_raw(object_id) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                crate::pack::read(&self.root, object_id, &self.midx)
+                crate::pack::read(&self.root, object_id, &self.packs)
             }
             result => result,
         }
@@ -200,7 +204,41 @@ pub(crate) fn require_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn path_exists(path: &Path) -> io::Result<bool> {
+/// Identifies one version of a file that writers replace by rename, so that a
+/// decoded copy can be reused until the next lookup observes another version.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    pub(crate) fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    /// Filesystem clocks advance in ticks. A same-size rewrite of a file that
+    /// changed just now could keep this stamp, so never reuse such a version.
+    pub(crate) fn settled(&self) -> bool {
+        const TICK: Duration = Duration::from_millis(100);
+        let (Ok(secs), Ok(nanos)) = (self.changed.0.try_into(), self.changed.1.try_into()) else {
+            return false;
+        };
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH + Duration::new(secs, nanos))
+            .is_ok_and(|age| age >= TICK)
+    }
+}
+
+/// Like `Path::try_exists`, but a dangling symlink is present.
+pub(crate) fn path_exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),

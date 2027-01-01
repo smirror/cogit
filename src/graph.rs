@@ -33,18 +33,6 @@ fn commit(store: &ObjectStore, id: ObjectId) -> io::Result<Commit> {
     }
 }
 
-fn timestamp(commit: &Commit) -> u64 {
-    // Signature has already validated the two trailing fields.
-    commit
-        .committer()
-        .as_str()
-        .rsplit(' ')
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
 /// Kahn's algorithm with edges pointing to parents. Enqueue parents in
 /// recorded order only after their last child, including on unequal lanes.
 pub fn topological_order<'a>(
@@ -109,7 +97,7 @@ impl CommitGraph {
             let actual = commit(&store, id)?;
             if actual.tree() != row.tree
                 || actual.parents() != row.parents
-                || timestamp(&actual) != row.time
+                || actual.committer().seconds() != row.time
             {
                 return Err(invalid(format!("commit-graph does not match {id}")));
             }
@@ -157,7 +145,7 @@ impl CommitGraph {
                     tree: c.tree(),
                     parents: c.parents().to_vec(),
                     generation: 0,
-                    time: timestamp(&c),
+                    time: c.committer().seconds(),
                     corrected: None,
                     filter: Vec::new(),
                 },

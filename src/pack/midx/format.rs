@@ -1,5 +1,7 @@
 //! Single-file Git MIDX v1. No base indexes or bitmap extensions.
 use super::{Index, Location};
+use crate::object::id::fanout;
+use crate::offset::word;
 use crate::pack::{invalid, HashKind, ObjectId, MAX_COUNT, MAX_PACK, MAX_PAIRS};
 use std::collections::BTreeMap;
 use std::io;
@@ -25,17 +27,6 @@ pub(super) fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn fanout(ids: impl Iterator<Item = ObjectId>) -> [u32; 256] {
-    let mut counts = [0; 256];
-    for id in ids {
-        counts[id.as_bytes()[0] as usize] += 1;
-    }
-    for i in 1..256 {
-        counts[i] += counts[i - 1];
-    }
-    counts
 }
 
 pub(super) fn encode(
@@ -80,15 +71,10 @@ pub(super) fn encode(
     for (_, data) in chunks {
         bytes.extend(data);
     }
-    bytes.extend(kind.digest(&bytes).as_bytes());
-    bytes
+    kind.seal(bytes)
 }
 
 // Only used on fixed-width records after checking their enclosing bounds.
-fn word(bytes: &[u8]) -> u32 {
-    u32::from_be_bytes(bytes[..4].try_into().unwrap())
-}
-
 fn wide(bytes: &[u8]) -> io::Result<usize> {
     usize::try_from(u64::from_be_bytes(bytes.try_into().unwrap())).map_err(|_| bad())
 }
@@ -103,10 +89,9 @@ pub(super) fn decode(bytes: &[u8], kind: HashKind) -> io::Result<Index> {
     {
         return Err(bad());
     }
-    let (body, checksum) = bytes.split_at(bytes.len() - width);
-    if kind.digest(body).as_bytes() != checksum {
-        return Err(invalid("bad multi-pack-index checksum"));
-    }
+    let body = kind
+        .unseal(bytes)
+        .ok_or_else(|| invalid("bad multi-pack-index checksum"))?;
     let count = word(&body[8..]) as usize;
     if !(1..=MAX_PAIRS).contains(&count) {
         return Err(bad());

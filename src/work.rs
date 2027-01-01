@@ -114,11 +114,7 @@ fn read_at(repo: &Repository, dir: &File, name: &[u8]) -> io::Result<(Tracked, B
     if !meta.is_file() {
         return Err(invalid("expected a regular file"));
     }
-    let mode = if meta.permissions().mode() & 0o100 != 0 {
-        Mode::Executable
-    } else {
-        Mode::File
-    };
+    let mode = Mode::regular(meta.permissions().mode() & 0o100 != 0);
     let mut bytes = Vec::new();
     file.take(MAX_OBJECT_SIZE + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_OBJECT_SIZE {
@@ -146,11 +142,7 @@ pub fn intent(
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(invalid("track requires a regular file"));
     }
-    let mode = if stat.st_mode & 0o100 != 0 {
-        Mode::Executable
-    } else {
-        Mode::File
-    };
+    let mode = Mode::regular(stat.st_mode & 0o100 != 0);
     Ok(Tracked {
         mode,
         id: empty,
@@ -250,12 +242,12 @@ pub(crate) fn check_names(repo: &Repository, files: &Snapshot) -> io::Result<()>
 pub(crate) const CAPTURE: &str = "worktree-capture";
 
 #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
-fn move_exclusive(from: &File, src: &[u8], to: &File, dst: &[u8]) -> io::Result<()> {
+pub(crate) fn move_exclusive(from: &File, src: &[u8], to: &File, dst: &[u8]) -> io::Result<()> {
     at::renameat_with(from, src, to, dst, at::RenameFlags::NOREPLACE)?;
     Ok(())
 }
 #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
-fn move_exclusive(_: &File, _: &[u8], _: &File, _: &[u8]) -> io::Result<()> {
+pub(crate) fn move_exclusive(_: &File, _: &[u8], _: &File, _: &[u8]) -> io::Result<()> {
     Err(io::Error::new(
         ErrorKind::Unsupported,
         "exclusive rename required",

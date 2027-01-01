@@ -308,9 +308,7 @@ impl Stack {
                             .parse(raw)
                             .map_err(|_| invalid("invalid reftable object ID"))?;
                         let object = repo.objects().read(&id)?;
-                        if (name == "HEAD" || name.starts_with("refs/heads/"))
-                            && !matches!(object, Object::Commit(_))
-                        {
+                        if commit_only(name) && !matches!(object, Object::Commit(_)) {
                             return Err(invalid("expected commit for branch"));
                         }
                         let peeled = if matches!(object, Object::Tag(_)) {
@@ -338,17 +336,9 @@ impl Stack {
         }
         // A reversible branch rename creates and deletes the same direct tip
         // in one transaction. Keep the original history under the new name.
-        for (src, old) in before {
-            if !src.starts_with("refs/heads/") || old.is_none() || after[src].is_some() {
-                continue;
-            }
-            if let Some((dst, _)) = after
-                .iter()
-                .find(|(n, v)| n.starts_with("refs/heads/") && before[*n].is_none() && *v == old)
-            {
-                for ((_, seq), log) in self.records.logs.iter().filter(|((n, _), _)| n == src) {
-                    delta.logs.insert((dst.clone(), *seq), log.clone());
-                }
+        if let Some((src, dst)) = reflog::rename::branches(before, after) {
+            for ((_, seq), log) in self.records.logs.iter().filter(|((n, _), _)| n == src) {
+                delta.logs.insert((dst.to_owned(), *seq), log.clone());
             }
         }
         // Table names are byte-exact, even on a case-insensitive volume.
@@ -393,6 +383,10 @@ impl Stack {
 }
 
 impl Writer<'_> {
+    fn append(self, delta: &Records, index: u64) -> io::Result<()> {
+        self.publish(codec::encode(delta, index, index)?, index, index, false)
+    }
+
     pub fn preflight(&self, before: &Values, after: &Values) -> io::Result<()> {
         self.base
             .delta(self.repo, before, after, "ref transaction")
@@ -412,7 +406,7 @@ impl Writer<'_> {
             return Ok(());
         }
         let index = self.base.max + 1;
-        self.publish(codec::encode(&delta, index, index)?, index, index, false)
+        self.append(&delta, index)
     }
 
     pub fn update(
@@ -476,7 +470,7 @@ impl Repository {
         let mut delta = Records::new(self.hash_kind());
         delta.logs.insert((name, key), None);
         let next = writer.base.max.checked_add(1).ok_or_else(bad)?;
-        writer.publish(codec::encode(&delta, next, next)?, next, next, false)
+        writer.append(&delta, next)
     }
 
     /// Low-level symbolic write. Like update-ref, this does not check out files.
@@ -505,14 +499,7 @@ impl Repository {
         id: ObjectId,
         expected: Option<ObjectId>,
     ) -> io::Result<()> {
-        self.hash_kind().check(id)?;
-        if let Some(old) = expected {
-            self.hash_kind().check(old)?;
-        }
-        let before = self.resolve_ref(name)?;
-        if before.id != expected {
-            return Err(changed());
-        }
+        let before = self.expect_ref(name, id, expected)?;
         Writer::acquire(self)?.update(&before, Some(id), false)
     }
 }

@@ -1,7 +1,9 @@
 //! CGPH v1, either standalone or one layer of a chain. All integers in the file are big-endian.
 use super::{CommitGraph, Row};
 use crate::index::invalid;
+use crate::object::id::fanout;
 use crate::object::{HashKind, ObjectId};
+use crate::offset::word;
 use std::collections::HashMap;
 use std::io;
 
@@ -11,15 +13,11 @@ pub(super) const LIMIT: usize = 128 * 1024 * 1024;
 
 type Chunks<'a> = HashMap<&'a [u8], &'a [u8]>;
 
-fn fanout(ids: &[ObjectId]) -> Vec<u8> {
-    let mut counts = [0u32; 256];
-    for id in ids {
-        counts[id.as_bytes()[0] as usize] += 1;
-    }
-    for i in 1..256 {
-        counts[i] += counts[i - 1];
-    }
-    counts.into_iter().flat_map(u32::to_be_bytes).collect()
+fn oid_fanout(ids: &[ObjectId]) -> Vec<u8> {
+    fanout(ids.iter().copied())
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect()
 }
 
 pub(super) fn encode(
@@ -90,7 +88,11 @@ pub(super) fn encode(
             return Err(invalid("commit-graph too large"));
         }
     }
-    let mut chunks = vec![(b"OIDF", fanout(&ids)), (b"OIDL", oids), (b"CDAT", data)];
+    let mut chunks = vec![
+        (b"OIDF", oid_fanout(&ids)),
+        (b"OIDL", oids),
+        (b"CDAT", data),
+    ];
     if !edges.is_empty() {
         chunks.push((b"EDGE", edges));
     }
@@ -135,11 +137,6 @@ pub(super) fn encode(
 
 fn bad() -> io::Error {
     invalid("invalid commit-graph")
-}
-
-// Only called within a fixed-size record or after checking a chunk boundary.
-fn word(bytes: &[u8]) -> u32 {
-    u32::from_be_bytes(bytes[..4].try_into().unwrap())
 }
 
 pub(super) fn check_version(hash: HashKind, bytes: &[u8]) -> io::Result<()> {
@@ -234,7 +231,7 @@ pub(super) fn decode(
         .map(|raw| hash.from_slice(raw))
         .collect::<io::Result<Vec<_>>>()?;
     if ids.windows(2).any(|pair| pair[0] >= pair[1])
-        || chunk(b"OIDF") != Some(fanout(&ids).as_slice())
+        || chunk(b"OIDF") != Some(oid_fanout(&ids).as_slice())
     {
         return Err(bad());
     }

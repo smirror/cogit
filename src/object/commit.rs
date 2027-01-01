@@ -49,6 +49,11 @@ impl Signature {
         &self.0
     }
 
+    /// Seconds since the epoch. `new` already validated both trailing fields.
+    pub fn seconds(&self) -> u64 {
+        self.0.rsplit(' ').nth(1).unwrap().parse().unwrap()
+    }
+
     fn decode(line: &str) -> io::Result<Self> {
         let (name, rest) = line
             .split_once(" <")
@@ -111,6 +116,10 @@ impl Commit {
     }
     pub fn message(&self) -> &[u8] {
         &self.message
+    }
+
+    pub fn subject(&self) -> &[u8] {
+        self.message.split(|&b| b == b'\n').next().unwrap()
     }
 
     pub fn encode(&self) -> Vec<u8> {

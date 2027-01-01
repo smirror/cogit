@@ -67,7 +67,7 @@ pub(crate) fn copy(
     let store = |plan: Journal| -> io::Result<String> {
         let bytes = plan.encode(hash)?;
         let new = hash.digest(&bytes).to_string();
-        write(target, &format!("operation-{new}"), &bytes, false)?;
+        record::publish(target, &format!("operation-{new}"), &bytes, false)?;
         Ok(new)
     };
     for id in records {

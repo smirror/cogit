@@ -7,10 +7,10 @@ use super::{
     indexes, invalid, load, read_file, require_directory, HashKind, ObjectId, Repository,
     MAX_COUNT, MAX_WORK,
 };
+use crate::object::store::Stamp;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -44,30 +44,15 @@ impl Index {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Stamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    changed: (i64, i64),
-}
-
-impl Stamp {
-    fn read(path: &Path) -> io::Result<Self> {
-        let meta = fs::symlink_metadata(path)?;
-        if !meta.is_file() {
-            return Err(invalid("expected a regular pack or index file"));
-        }
-        Ok(Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            len: meta.len(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        })
+pub(super) fn stamp(path: &Path) -> io::Result<Stamp> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(invalid("expected a regular pack or index file"));
     }
+    Ok(Stamp::of(&meta))
 }
 
-// Cache only decoded hints, never object bytes, missing IDs or pack handles.
+// Cache only decoded hints here, never missing IDs. `pack::Cache` owns the packs.
 // A store can outlive repack, an index replacement or GC directory exchange.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Cache(Arc<Mutex<Option<Cached>>>);
@@ -82,7 +67,7 @@ struct Cached {
 impl Cache {
     fn candidate(&self, dir: &Path, id: &ObjectId) -> Option<(PathBuf, usize)> {
         let path = dir.join(NAME);
-        let stamp = Stamp::read(&path).ok()?;
+        let stamp = stamp(&path).ok()?;
         let mut cached = self.0.lock().ok()?;
         let kind = id.kind();
         if cached
@@ -98,14 +83,13 @@ impl Cache {
         Some((dir.join(&index.names[location.pack]), location.offset))
     }
 
-    pub(super) fn read(&self, root: &Path, id: &ObjectId) -> Option<Vec<u8>> {
+    /// A pair that should hold `id`, and where. The caller must verify both.
+    pub(super) fn locate(&self, root: &Path, id: &ObjectId) -> Option<(PathBuf, usize)> {
         let dir = root.join("pack");
         require_directory(root)
             .and_then(|_| require_directory(&dir))
             .ok()?;
-        let (path, offset) = self.candidate(&dir, id)?;
-        let pack = load(&path, id.kind(), Some(id)).ok()??;
-        pack.read_at(id, offset).ok()
+        self.candidate(&dir, id)
     }
 }
 
@@ -118,10 +102,7 @@ impl Sources {
     fn capture(root: &Path) -> io::Result<Self> {
         let mut pairs = BTreeMap::new();
         for path in indexes(root)? {
-            let stamps = [
-                Stamp::read(&path)?,
-                Stamp::read(&path.with_extension("pack"))?,
-            ];
+            let stamps = [stamp(&path)?, stamp(&path.with_extension("pack"))?];
             pairs.insert(path, stamps);
         }
         Ok(Self(pairs))
@@ -148,7 +129,7 @@ impl Sources {
         let mut budget = MAX_WORK;
         let mut remaining = MAX_COUNT;
         for (number, path) in self.0.keys().enumerate() {
-            let pack = load(path, kind, None)?.unwrap();
+            let pack = load(path, kind)?;
             remaining = remaining
                 .checked_sub(pack.ids().count())
                 .ok_or_else(|| invalid("too many multi-pack-index entries"))?;
@@ -179,7 +160,7 @@ pub fn verify(repo: &Repository) -> io::Result<usize> {
     require_directory(&root)?;
     require_directory(&dir)?;
     let path = dir.join(NAME);
-    let before = Stamp::read(&path)?;
+    let before = stamp(&path)?;
     let kind = repo.hash_kind();
     let index = format::decode(&read_file(&path, format::limit(kind))?, kind)?;
     let sources = Sources::capture(&root)?;
@@ -199,7 +180,7 @@ pub fn verify(repo: &Repository) -> io::Result<usize> {
     if matched != index.rows.len() {
         return Err(invalid("incorrect multi-pack-index location"));
     }
-    if before != Stamp::read(&path)? || sources != Sources::capture(&root)? {
+    if before != stamp(&path)? || sources != Sources::capture(&root)? {
         return Err(changed());
     }
     Ok(matched)

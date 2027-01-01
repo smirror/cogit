@@ -3,6 +3,11 @@
 //! size in a delta program, the most significant group comes first.
 use std::io;
 
+/// The leading big-endian word of a record whose bounds are already checked.
+pub(crate) fn word(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes(bytes[..4].try_into().unwrap())
+}
+
 pub(crate) fn read(input: &mut &[u8]) -> io::Result<usize> {
     let mut value = 0usize;
     loop {

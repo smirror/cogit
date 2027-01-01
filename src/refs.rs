@@ -7,6 +7,7 @@ pub(crate) mod reftable;
 use crate::object::store::ObjectStore;
 use crate::object::{HashKind, Object, ObjectId};
 use crate::repository::Repository;
+pub(crate) use packed::Cache as PackedCache;
 use packed::{Packed, Removal};
 use reflog::{HeadLogs, Logs};
 use rustix::fs::{mkdirat, open, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
@@ -123,12 +124,12 @@ pub(crate) fn loose_value(repo: &Repository, name: &str) -> io::Result<Option<St
     match read_loose(repo, name) {
         Ok(value) => Ok(Some(value)),
         Err(e) if e.kind() == ErrorKind::NotFound && name != "HEAD" => {
-            Packed::read(repo)?.lookup(name)
+            repo.packed_refs.read(repo)?.lookup(name)
         }
         Err(e) if e.kind() == ErrorKind::IsADirectory && name != "HEAD" => {
             // An empty directory left after a deletion is not a loose tip.
             // Never use it to mask or expose an exact packed entry.
-            if Packed::read(repo)?.lookup(name)?.is_some() {
+            if repo.packed_refs.read(repo)?.lookup(name)?.is_some() {
                 return Err(e);
             }
             empty_dirs(repo, name, false)?;
@@ -271,6 +272,7 @@ impl Repository {
 
     pub fn objects(&self) -> ObjectStore {
         ObjectStore::with_hash(self.git_dir().join("objects"), self.hash_kind())
+            .sharing(&self.packs)
     }
 
     /// Resolve symbolic chains. Only absence allows a fallback to packed-refs.
@@ -377,6 +379,15 @@ impl Repository {
         new: ObjectId,
         expected: Option<ObjectId>,
     ) -> io::Result<()> {
+        self.update_resolved(&self.expect_ref(name, new, expected)?, new)
+    }
+
+    fn expect_ref(
+        &self,
+        name: &str,
+        new: ObjectId,
+        expected: Option<ObjectId>,
+    ) -> io::Result<ResolvedRef> {
         self.hash_kind().check(new)?;
         if let Some(old) = expected {
             self.hash_kind().check(old)?;
@@ -385,7 +396,7 @@ impl Repository {
         if before.id != expected {
             return Err(changed());
         }
-        self.update_resolved(&before, new)
+        Ok(before)
     }
 
     /// Require the same entire symbolic chain as the caller read, even if two
@@ -395,12 +406,7 @@ impl Repository {
             self.hash_kind().check(old)?;
         }
         let object = self.objects().read(&new)?;
-        if before
-            .chain
-            .iter()
-            .any(|n| n == "HEAD" || n.starts_with("refs/heads/"))
-            && !matches!(object, Object::Commit(_))
-        {
+        if before.chain.iter().any(|n| commit_only(n)) && !matches!(object, Object::Commit(_)) {
             return Err(invalid("HEAD and local branches must point to a commit"));
         }
         self.publish(before, new)
@@ -462,7 +468,7 @@ impl ResolvedRef {
     }
 }
 
-fn check_unlocked(repo: &Repository, name: &str) -> io::Result<()> {
+pub(crate) fn check_unlocked(repo: &Repository, name: &str) -> io::Result<()> {
     match fs::symlink_metadata(repo.git_dir().join(format!("{name}.lock"))) {
         Ok(_) => Err(invalid(format!(
             "{name} locked; retry after the other writer finishes"
@@ -489,6 +495,19 @@ fn check_counterpart(repo: &Repository, name: &str) -> io::Result<()> {
         return Err(invalid("name is already in use"));
     }
     Ok(())
+}
+
+/// Names whose tip Git requires to be a commit, not a tag or another object.
+pub(crate) fn commit_only(name: &str) -> bool {
+    name == "HEAD" || name.starts_with("refs/heads/")
+}
+
+fn action(before: &Values, after: &Values) -> &'static str {
+    if before.get("HEAD") != after.get("HEAD") {
+        "switch"
+    } else {
+        "ref transaction"
+    }
 }
 
 pub(crate) struct Transaction<'a> {
@@ -622,13 +641,8 @@ impl<'a> Transaction<'a> {
             check_unlocked(repo, "packed-refs.new")?;
             None
         };
-        let action = if before.get("HEAD") != after.get("HEAD") {
-            "switch"
-        } else {
-            "ref transaction"
-        };
         let logs = if acquire {
-            Some(Logs::prepare(repo, before, after, action)?)
+            Some(Logs::prepare(repo, before, after, action(before, after))?)
         } else {
             None
         };
@@ -653,12 +667,7 @@ impl<'a> Transaction<'a> {
     /// failure may leave both names, never an unreferenced branch in transit.
     pub(crate) fn publish(&mut self, before: &Values, after: &Values) -> io::Result<()> {
         if let Some(table) = self.table.take() {
-            let action = if before.get("HEAD") != after.get("HEAD") {
-                "switch"
-            } else {
-                "ref transaction"
-            };
-            return table.commit(before, after, action);
+            return table.commit(before, after, action(before, after));
         }
         let logs = self.logs.take().unwrap();
         logs.publish_rename()?;
@@ -687,7 +696,6 @@ pub(crate) struct LockedHead<'a> {
     logs: Option<HeadLogs>,
     table: Option<reftable::Writer<'a>>,
     backup: Option<(String, ObjectId)>,
-    leaf: usize,
 }
 
 impl<'a> LockedHead<'a> {
@@ -697,14 +705,10 @@ impl<'a> LockedHead<'a> {
         source: Option<&'a ResolvedRef>,
     ) -> io::Result<Self> {
         let mut refs = Self::acquire_recovery(repo, head, source)?;
-        if refs.table.is_some() {
-            reflog::identity()?;
-        } else {
-            if head.id.is_none() {
-                repo.prepare_slot(head.target(), true)?;
-            }
-            refs.logs = Some(HeadLogs::open(repo, &head.chain)?);
+        if refs.table.is_none() && head.id.is_none() {
+            repo.prepare_slot(head.target(), true)?;
         }
+        refs.open_logs(&head.chain)?;
         Ok(refs)
     }
 
@@ -719,15 +723,20 @@ impl<'a> LockedHead<'a> {
             Movement::Stay => Self::acquire_recovery(repo, head, source),
             Movement::Switch(_) => {
                 let mut refs = Self::acquire_recovery(repo, head, source)?;
-                if refs.table.is_some() {
-                    reflog::identity()?;
-                } else {
-                    refs.logs = Some(HeadLogs::open(repo, &head.chain[..1])?);
-                }
+                refs.open_logs(&head.chain[..1])?;
                 Ok(refs)
             }
             _ => Self::acquire(repo, head, source),
         }
+    }
+
+    fn open_logs(&mut self, names: &[String]) -> io::Result<()> {
+        if self.table.is_some() {
+            reflog::identity()?;
+        } else {
+            self.logs = Some(HeadLogs::open(self.repo, names)?);
+        }
+        Ok(())
     }
 
     /// Recovery only inspects effective values. Never require a writable log
@@ -754,7 +763,6 @@ impl<'a> LockedHead<'a> {
                 logs: None,
                 table: Some(writer),
                 backup: None,
-                leaf: 0,
             });
         }
         let packed = Packed::read(repo)?;
@@ -766,7 +774,6 @@ impl<'a> LockedHead<'a> {
         for name in &head.chain {
             locks.push(RefLock::acquire(repo, name)?);
         }
-        let leaf = locks.len() - 1;
         if let Some(source) = source {
             for name in &source.chain {
                 if !head.chain.contains(name) {
@@ -788,7 +795,6 @@ impl<'a> LockedHead<'a> {
             logs: None,
             table: None,
             backup: None,
-            leaf,
         })
     }
 
@@ -845,7 +851,7 @@ impl<'a> LockedHead<'a> {
         } else {
             "cogit: advance"
         };
-        self.locks[self.leaf].publish(id)?;
+        self.locks[self.head.chain.len() - 1].publish(id)?;
         logs.append(self.head.id, Some(id), message, false)
     }
 
@@ -893,7 +899,7 @@ impl<'a> LockedHead<'a> {
         let mut removal = Removal::prepare(self.repo, std::iter::once(name))?;
         let logs = self.logs.as_ref().ok_or_else(changed)?;
         removal.publish()?;
-        self.locks[self.leaf].remove()?;
+        self.locks[self.head.chain.len() - 1].remove()?;
         logs.append(self.head.id, None, "cogit: unsave", false)
     }
 }

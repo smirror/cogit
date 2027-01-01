@@ -2,7 +2,7 @@
 //! The entire index and every saved blob survive. A sparse transition is a
 //! change of representation, not a commit or a new undo cursor position.
 use super::*;
-use crate::{refs::LockedHead, snapshot, work, workspace};
+use crate::{record, refs::LockedHead, snapshot, work, workspace};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const JOURNAL: &str = "sparse-transition";
@@ -16,23 +16,13 @@ struct Plan {
 
 impl Plan {
     fn persist(&self, repo: &Repository) -> io::Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(repo.git_dir())?;
-        let data = serde_json::to_vec(self)?;
-        file.write_all(&data)?;
-        file.write_all(repo.hash_kind().digest(&data).as_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist_noclobber(repo.git_dir().join(JOURNAL))?;
-        Ok(())
+        record::save(repo, JOURNAL, self, false)
     }
 }
 
 /// Set literal directory prefixes; None restores a fully populated worktree.
-pub fn set(repo: &Repository, directories: Option<&[PathBuf]>) -> io::Result<()> {
-    set_with_index(repo, directories, None)
-}
-
 /// Absent a layout flag, retain the current format until checkout is disabled.
-pub fn set_with_index(
+pub fn set(
     repo: &Repository,
     directories: Option<&[PathBuf]>,
     sparse_index: Option<bool>,
@@ -148,16 +138,15 @@ pub(crate) fn recover(repo: &Repository) -> io::Result<Option<&'static str>> {
         Ok(m) if !m.is_file() => return Err(invalid("unsafe sparse journal")),
         _ => (),
     }
-    if repo.git_dir().join("worktree-recovery").try_exists()? {
+    if repo.git_dir().join(workspace::JOURNAL).try_exists()? {
         return Err(invalid("overlapping recovery journals; preserve both"));
     }
     let _lock = IndexLock::acquire(repo)?;
     let data = fs::read(&path)?;
     let hash = repo.hash_kind();
-    let (payload, sum) = data.split_at(data.len().saturating_sub(hash.len()));
-    if hash.digest(payload).as_bytes() != sum {
-        return Err(invalid("sparse journal checksum mismatch"));
-    }
+    let payload = hash
+        .unseal(&data)
+        .ok_or_else(|| invalid("sparse journal checksum mismatch"))?;
     let plan: Plan = serde_json::from_slice(payload)?;
     hash.parse(&plan.before)?;
     hash.parse(&plan.after)?;

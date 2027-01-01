@@ -23,6 +23,7 @@ pub struct Merge {
     abort: bool,
 }
 use cogit::branch;
+use cogit::graph::CommitGraph;
 use cogit::index::{self, Snapshot};
 use cogit::object::{Object, ObjectId};
 use cogit::repository::Repository;
@@ -148,8 +149,9 @@ pub fn merge(args: Merge) -> io::Result<Vec<u8>> {
     let theirs = source
         .id
         .ok_or_else(|| io::Error::other("unknown branch; use branch to list local names"))?;
-    let fast_forward = cogit::graph::is_ancestor(&repo, ours, theirs)?;
-    if ours == theirs || (!fast_forward && cogit::graph::is_ancestor(&repo, theirs, ours)?) {
+    let history = CommitGraph::read(&repo).unwrap_or_default();
+    let fast_forward = history.ancestry(&repo, ours, theirs)?.found;
+    if ours == theirs || (!fast_forward && history.ancestry(&repo, theirs, ours)?.found) {
         return Ok(b"Already up to date\n".to_vec());
     }
     let (id, action) = if fast_forward {

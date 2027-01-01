@@ -6,8 +6,8 @@ use clap::{Args, ValueEnum};
 use cogit::index::{self, Snapshot, Stages};
 use cogit::object::{commit::Commit, Object, ObjectId};
 use cogit::repository::Repository;
-use cogit::workspace::Workspace;
-use cogit::{snapshot, work};
+use cogit::workspace::{Workspace, REPLAY_STATE as STATE};
+use cogit::{record, snapshot, work};
 pub use interactive::Rebase;
 use interactive::{Options, Phase, Step};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,6 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 
-const STATE: &str = "replay-state";
 #[derive(Clone, Copy, ValueEnum)]
 enum Side {
     Ours,
@@ -125,10 +124,10 @@ impl Plan {
         })
     }
     fn save(&self, repo: &Repository, create: bool) -> io::Result<()> {
-        super::state::save(repo, STATE, self, create)
+        record::save(repo, STATE, self, !create)
     }
     fn read(repo: &Repository, action: &str) -> io::Result<Self> {
-        let plan: Plan = super::state::read(repo, STATE)?;
+        let plan: Plan = record::read(repo, STATE)?;
         let hash = repo.hash_kind();
         hash.parse(&plan.original)?;
         hash.parse(&plan.parent)?;

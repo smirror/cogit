@@ -25,11 +25,6 @@ impl Tip {
             ));
         }
         let files = snapshot::from_tree(repo, commit.tree())?;
-        if !files.is_empty() && !repo.git_dir().join("index").try_exists()? {
-            return Err(io::Error::other(
-                "missing index; refusing to rewrite history",
-            ));
-        }
         if stage::has_picks(&files, &ws.index) {
             return Err(io::Error::other(
                 "existing picks; review 'cogit diff --cached' and save or unpick them first",
@@ -45,17 +40,13 @@ pub fn amend(message: Option<String>) -> io::Result<Vec<u8>> {
     let old = Tip::read(&repo, &ws)?;
     let message = match message {
         None => old.commit.message().to_vec(),
-        Some(mut text) => {
+        Some(text) => {
             if text.trim().is_empty() {
                 return Err(io::Error::other(
                     "supply a non-empty message or omit it to keep the original",
                 ));
             }
-            commit_tree::validate_git_text(text.as_bytes())?;
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.into_bytes()
+            commit_tree::message_bytes(&text)?
         }
     };
     if let Some(parent) = old.commit.parents().first() {
@@ -63,7 +54,7 @@ pub fn amend(message: Option<String>) -> io::Result<Vec<u8>> {
             return Err(io::Error::other("invalid parent commit"));
         }
     }
-    let (files, next) = stage::prepare_save(&repo, &old.files, &ws.index, &[])?;
+    let (files, next) = stage::prepare_save(&repo, &old.files, &ws.index)?;
     let tree = if files != old.files {
         snapshot::write_tree(&repo, &files)?
     } else if message != old.commit.message() {

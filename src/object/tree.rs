@@ -22,6 +22,15 @@ impl Mode {
         }
     }
 
+    /// The mode of a regular file. Git records only the owner's execute bit.
+    pub fn regular(executable: bool) -> Self {
+        if executable {
+            Self::Executable
+        } else {
+            Self::File
+        }
+    }
+
     pub fn raw(self) -> &'static str {
         match self {
             Self::File => "100644",
