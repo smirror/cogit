@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.17.1 — 2027-01-01
+
+### Read packed repositories without reloading each pack
+
+- A command now reuses [verified packs](docs/internals-pack.md#limits-and-cost) instead of loading the whole pack for every object. In a local sample with 1,500 packed 4 KiB files, `status` fell from 4.60 s to 0.09 s.
+- Damage that leaves a file's device, inode, length and change time alone is now found by the next command, not by the rest of the current one. Retained packs and indexes share a 256 MiB limit.
+- Listing packed refs, previewing collection and saving picked content also repeat less work.
+
+Command output, exit codes and on-disk formats are unchanged. Rust library callers: `workspace::restore`, `ObjectStore::hash_kind` and `branch::loose_refs` were removed (use `restore_from`, `Repository::hash_kind` and `Repository::ref_names`), `sparse::set_with_index` is now `sparse::set`, and `stage::prepare_save` no longer takes paths.
+
 ## 0.17.0 — 2027-01-01
 
 ### Learn which bytes survive a save

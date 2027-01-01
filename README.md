@@ -14,7 +14,7 @@ cogit stores its metadata in **`.cogit`**, not `.git`. It still writes real file
 
 **Upgrading from 0.2.0?** Back up the entire worktree and `.cogit`, then install **0.2.1 or later** before restoring with a missing index, deleting tags created by Git, or restoring a shelf that includes a missing newly tracked file. See the [safety fixes](CHANGELOG.md#safety-fixes).
 
-**Source version: 0.17.0.** See [GitHub Releases](https://github.com/smirror/cogit/releases) for published versions. This checkout is for local learning and experiments, not a stability guarantee. Check the [changelog](CHANGELOG.md) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
+**Source version: 0.17.1.** See [GitHub Releases](https://github.com/smirror/cogit/releases) for published versions. This checkout is for local learning and experiments, not a stability guarantee. Check the [changelog](CHANGELOG.md) before upgrading. The guides and [implementation labs](docs/internals.md) describe this checkout. Use a fresh practice repository: older binaries cannot read all the new storage layouts.
 
 The [macOS and Linux trials](docs/readiness.md#linux-and-macos-results) checked which data survived failed saves and interrupted updates. They did not test migration to a different implementation or establish that people find cogit easier to use than Git.
 
