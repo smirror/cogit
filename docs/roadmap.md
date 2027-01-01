@@ -39,6 +39,8 @@ The lessons are available now. A 1.0 compatibility promise is a separate decisio
 
 - **[0.16](https://github.com/smirror/cogit/releases/tag/v0.16.0) — follow a branch across a local pipe.** [Transfer](internals-transfer.md) separates discovery, fetching, integration and publishing. See the [project roadmap](https://github.com/smirror/cogit/issues/78) for the related CLI and teaching work.
 
+- **0.17 — predict a save and verify it.** The [curriculum](curriculum.md) connects each lesson to Rust and Git. [Executable guide checks](testing.md) and [preservation results on 0.16.0 sources](readiness.md#linux-and-macos-results) distinguish verified behavior from open questions about usability and compatibility.
+
 ## Choose a practice repository
 
 | Choice at initialization | What to compare | Boundary |
